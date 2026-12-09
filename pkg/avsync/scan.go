@@ -180,7 +180,7 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResult, error) {
 			pts = packet.Dts()
 		}
 
-		if pts != astiav.NoPtsValue {
+		if pts != astiav.NoPtsValue && !isEmptySubtitlePacket(streams[index].CodecParameters(), packet.Data()) {
 			start := float64(pts)*timeBase.Float64() + offset
 			duration := float64(packet.Duration()) * timeBase.Float64()
 
@@ -224,6 +224,23 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResult, error) {
 	}
 
 	return result, nil
+}
+
+// isEmptySubtitlePacket reports whether a subtitle packet displays nothing.
+// mp4 mov_text streams fill every gap between cues with an empty sample (a
+// zero 16-bit text length); counting those would turn the gaps into cues and
+// stretch the stream's extent to wherever the last filler ends. The ASS
+// conversion drops them, so the output never carries them either.
+func isEmptySubtitlePacket(params *astiav.CodecParameters, data []byte) bool {
+	if params.MediaType() != astiav.MediaTypeSubtitle {
+		return false
+	}
+
+	if len(data) == 0 {
+		return true
+	}
+
+	return params.CodecID() == astiav.CodecIDMovText && (len(data) < 2 || binary.BigEndian.Uint16(data) == 0)
 }
 
 // inWindows reports whether t falls inside any window, widened by
