@@ -1392,3 +1392,105 @@ func TestGetHardwareEncoder_ValidResult(t *testing.T) {
 		assert.Contains(t, validValues, hw, "GetHardwareEncoder(%v, HWAccelAuto) returned invalid HWAccel %v", codec, hw)
 	}
 }
+
+// testTrueHDSourcePath is a 2 s matroska clip with an H.264 video track and a
+// 48 kHz stereo TrueHD audio track. TrueHD access units last 1/1200 s, shorter
+// than matroska's 1 ms timestamp tick, so about one audio packet in six carries
+// the same DTS as the one before it. See testdata/README.md.
+const testTrueHDSourcePath = "testdata/video_truehd.mkv"
+
+// streamEndTimes returns, for each media type in the file at path, the latest
+// point any packet of that type reaches (PTS plus duration), measured from the
+// file's zero point. Reading the packets rather than the container's duration
+// fields catches a track whose packets are spread over more time than the
+// source, which is exactly what a DTS-repair cascade produces.
+func streamEndTimes(t *testing.T, path string) map[astiav.MediaType]time.Duration {
+	t.Helper()
+
+	fmtCtx := astiav.AllocFormatContext()
+	require.NotNil(t, fmtCtx, "failed to allocate format context")
+
+	defer fmtCtx.Free()
+
+	require.NoError(t, fmtCtx.OpenInput(path, nil, nil))
+	defer fmtCtx.CloseInput()
+
+	require.NoError(t, fmtCtx.FindStreamInfo(nil))
+
+	pkt := astiav.AllocPacket()
+	defer pkt.Free()
+
+	ends := make(map[astiav.MediaType]time.Duration)
+
+	for {
+		if err := fmtCtx.ReadFrame(pkt); err != nil {
+			require.ErrorIs(t, err, astiav.ErrEof, "reading packets from %s", path)
+			break
+		}
+
+		stream := fmtCtx.Streams()[pkt.StreamIndex()]
+
+		if pkt.Pts() != astiav.NoPtsValue {
+			micros := astiav.RescaleQ(pkt.Pts()+pkt.Duration(), stream.TimeBase(), astiav.TimeBaseQ)
+			end := time.Duration(micros) * time.Microsecond
+			mediaType := stream.CodecParameters().MediaType()
+
+			if end > ends[mediaType] {
+				ends[mediaType] = end
+			}
+		}
+
+		pkt.Unref()
+	}
+
+	return ends
+}
+
+// TestTranscode_TrueHDCopy_DurationPreserved verifies that a stream-copied
+// TrueHD track keeps its duration in matroska output. matroska accepts equal
+// consecutive DTS, and the TrueHD source legitimately repeats DTS values
+// because its packets are shorter than one timestamp tick. Clamping those
+// repeats to strictly increasing DTS bumps every later packet one tick past
+// its predecessor, so the output track runs 1.2x longer than the source and
+// drifts out of sync with the video.
+func TestTranscode_TrueHDCopy_DurationPreserved(t *testing.T) {
+	output := filepath.Join(t.TempDir(), "out.mkv")
+
+	err := ffmpeg.NewTranscode(testTrueHDSourcePath, output).
+		ToVideoCodec(ffmpeg.CodecH265).
+		ToContainer(ffmpeg.ContainerMKV).
+		Build().
+		Run(t.Context())
+	require.NoError(t, err)
+
+	outputInfo, err := ffprobe.Probe(t.Context(), output)
+	require.NoError(t, err)
+
+	var audioCodecs []string
+
+	for _, stream := range outputInfo.Streams {
+		if stream.CodecType == ffprobe.CodecTypeAudio {
+			audioCodecs = append(audioCodecs, stream.CodecName)
+		}
+	}
+
+	require.Equal(t, []string{"truehd"}, audioCodecs, "the TrueHD track must be stream-copied for this test to mean anything")
+
+	source := streamEndTimes(t, testTrueHDSourcePath)
+	transcoded := streamEndTimes(t, output)
+
+	// Timestamps are stored in whole milliseconds, so one tick is the finest
+	// difference that can be measured; it also exceeds one 1/1200 s packet.
+	const oneTick = time.Millisecond
+
+	assert.InDelta(t, source[astiav.MediaTypeAudio].Seconds(), transcoded[astiav.MediaTypeAudio].Seconds(), oneTick.Seconds(),
+		"output audio must end where the source audio ends: source %s, output %s",
+		source[astiav.MediaTypeAudio], transcoded[astiav.MediaTypeAudio])
+
+	// One video frame at the fixture's 24 fps.
+	const oneVideoFrame = time.Second / 24
+
+	assert.InDelta(t, transcoded[astiav.MediaTypeVideo].Seconds(), transcoded[astiav.MediaTypeAudio].Seconds(), oneVideoFrame.Seconds(),
+		"output audio must end with the output video: video %s, audio %s",
+		transcoded[astiav.MediaTypeVideo], transcoded[astiav.MediaTypeAudio])
+}
