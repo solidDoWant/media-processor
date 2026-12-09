@@ -38,7 +38,7 @@ Sonarr/Radarr's `/downloads` is bind-mounted from `/processed-output` on the hos
 
 ## Building
 
-Requires Go 1.26 and FFmpeg 8 shared libraries. Use the Nix dev shell to get everything:
+Requires Go 1.26 and FFmpeg 9 shared libraries. Use the Nix dev shell to get everything:
 
 ```sh
 nix develop
