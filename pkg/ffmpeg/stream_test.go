@@ -157,7 +157,7 @@ func TestMonotonicDtsClamp(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			gotDts, gotPts, gotClamped := monotonicDtsClamp(test.lastWrittenDts, test.encDts, test.encPts)
+			gotDts, gotPts, gotClamped := monotonicDtsClamp(test.lastWrittenDts, test.encDts, test.encPts, false)
 			assert.Equal(t, test.wantDts, gotDts, "DTS")
 			assert.Equal(t, test.wantPts, gotPts, "PTS")
 			assert.Equal(t, test.wantClamped, gotClamped, "clamped flag")
@@ -195,7 +195,7 @@ func TestMonotonicDtsClamp_FMABFailureSequence(t *testing.T) {
 	muxedDts := make([]int64, 0, len(encoderOutputs))
 
 	for _, encoderOutput := range encoderOutputs {
-		newDts, _, clamped := monotonicDtsClamp(lastWritten, encoderOutput.dts, encoderOutput.pts)
+		newDts, _, clamped := monotonicDtsClamp(lastWritten, encoderOutput.dts, encoderOutput.pts, false)
 		if clamped {
 			clampedCount++
 		}
@@ -245,7 +245,7 @@ func TestMonotonicDtsClamp_MissingDtsSequence(t *testing.T) {
 	muxedDts := make([]int64, 0, len(sourcePackets))
 
 	for _, sourcePacket := range sourcePackets {
-		newDts, newPts, _ := monotonicDtsClamp(lastWritten, sourcePacket.dts, sourcePacket.pts)
+		newDts, newPts, _ := monotonicDtsClamp(lastWritten, sourcePacket.dts, sourcePacket.pts, false)
 
 		require.NotEqual(t, int64(astiav.NoPtsValue), newDts,
 			"every muxed packet must carry a DTS — the muxer rejects unset timestamps")
@@ -260,6 +260,163 @@ func TestMonotonicDtsClamp_MissingDtsSequence(t *testing.T) {
 			"muxed DTS must be strictly monotonic at packet %d (got %d after %d)",
 			i, muxedDts[i], muxedDts[i-1])
 	}
+}
+
+// TestMonotonicDtsClamp_StrictVsNonStrict covers how the clamp differs between
+// output formats that require strictly increasing DTS and formats that set
+// AVFMT_TS_NONSTRICT (matroska), where the muxer accepts a DTS equal to the
+// previous one. In non-strict mode the lowest acceptable DTS is the previous
+// DTS itself, so equal DTS passes through and every repair pins to it.
+func TestMonotonicDtsClamp_StrictVsNonStrict(t *testing.T) {
+	tests := []struct {
+		name           string
+		nonStrict      bool
+		lastWrittenDts int64
+		encDts         int64
+		encPts         int64
+		wantDts        int64
+		wantPts        int64
+		wantClamped    bool
+	}{
+		{
+			name:           "strict: equal DTS is bumped one past the previous",
+			lastWrittenDts: 100,
+			encDts:         100,
+			encPts:         100,
+			wantDts:        101,
+			wantPts:        101,
+			wantClamped:    true,
+		},
+		{
+			name:           "non-strict: equal DTS passes through unchanged",
+			nonStrict:      true,
+			lastWrittenDts: 100,
+			encDts:         100,
+			encPts:         100,
+			wantDts:        100,
+			wantPts:        100,
+			wantClamped:    false,
+		},
+		{
+			name:           "strict: regressing DTS is bumped one past the previous",
+			lastWrittenDts: 100,
+			encDts:         99,
+			encPts:         150,
+			wantDts:        101,
+			wantPts:        150,
+			wantClamped:    true,
+		},
+		{
+			name:           "non-strict: regressing DTS is pinned to the previous",
+			nonStrict:      true,
+			lastWrittenDts: 100,
+			encDts:         99,
+			encPts:         150,
+			wantDts:        100,
+			wantPts:        150,
+			wantClamped:    true,
+		},
+		{
+			name:           "non-strict: regressing DTS pinned to the previous lifts a PTS behind it",
+			nonStrict:      true,
+			lastWrittenDts: 100,
+			encDts:         90,
+			encPts:         95,
+			wantDts:        100,
+			wantPts:        100,
+			wantClamped:    true,
+		},
+		{
+			name:           "strict: missing DTS is synthesized one past the previous",
+			lastWrittenDts: 100,
+			encDts:         astiav.NoPtsValue,
+			encPts:         100,
+			wantDts:        101,
+			wantPts:        101,
+			wantClamped:    true,
+		},
+		{
+			name:           "non-strict: missing DTS is synthesized equal to the previous",
+			nonStrict:      true,
+			lastWrittenDts: 100,
+			encDts:         astiav.NoPtsValue,
+			encPts:         100,
+			wantDts:        100,
+			wantPts:        100,
+			wantClamped:    true,
+		},
+		{
+			name:           "non-strict: increasing DTS passes through unchanged",
+			nonStrict:      true,
+			lastWrittenDts: 100,
+			encDts:         101,
+			encPts:         101,
+			wantDts:        101,
+			wantPts:        101,
+			wantClamped:    false,
+		},
+		{
+			name:           "non-strict: first packet with no DTS anchors to its PTS",
+			nonStrict:      true,
+			lastWrittenDts: astiav.NoPtsValue,
+			encDts:         astiav.NoPtsValue,
+			encPts:         200,
+			wantDts:        200,
+			wantPts:        200,
+			wantClamped:    true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			gotDts, gotPts, gotClamped := monotonicDtsClamp(test.lastWrittenDts, test.encDts, test.encPts, test.nonStrict)
+			assert.Equal(t, test.wantDts, gotDts, "DTS")
+			assert.Equal(t, test.wantPts, gotPts, "PTS")
+			assert.Equal(t, test.wantClamped, gotClamped, "clamped flag")
+		})
+	}
+}
+
+// TestMonotonicDtsClamp_SubTickPacketsAreNotStretched replays the DTS pattern
+// of a 48 kHz TrueHD track demuxed from matroska: 1/1200 s access units in a
+// 1 ms timebase, so the millisecond-rounded DTS repeats about once every six
+// packets. In non-strict mode the sequence must pass through untouched. In
+// strict mode the first repeat starts a cascade in which every later packet is
+// bumped one tick past its predecessor, which is why matroska output must use
+// non-strict mode.
+func TestMonotonicDtsClamp_SubTickPacketsAreNotStretched(t *testing.T) {
+	const packetCount = 1200 // one second of audio
+
+	timestamps := make([]int64, packetCount)
+	for packetIndex := range timestamps {
+		// Truncated to whole milliseconds, as matroska stores block timestamps.
+		timestamps[packetIndex] = int64(packetIndex) * 1000 / 1200
+	}
+
+	replay := func(nonStrict bool) (muxedDts []int64, clampCount int) {
+		lastWritten := int64(astiav.NoPtsValue)
+		muxedDts = make([]int64, 0, len(timestamps))
+
+		for _, timestamp := range timestamps {
+			newDts, _, clamped := monotonicDtsClamp(lastWritten, timestamp, timestamp, nonStrict)
+			if clamped {
+				clampCount++
+			}
+
+			muxedDts = append(muxedDts, newDts)
+			lastWritten = newDts
+		}
+
+		return muxedDts, clampCount
+	}
+
+	nonStrictDts, nonStrictClamps := replay(true)
+	assert.Equal(t, timestamps, nonStrictDts, "non-strict mode must leave legitimately repeated DTS values untouched")
+	assert.Zero(t, nonStrictClamps, "non-strict mode must not clamp any packet")
+
+	strictDts, _ := replay(false)
+	assert.Equal(t, int64(packetCount-1), strictDts[len(strictDts)-1],
+		"strict mode cascades to one packet per tick; if this changes, the regression this test documents no longer reproduces")
 }
 
 // TestCopyStreamState_processPacket_RepairsNonMonotonicSourceDts verifies that

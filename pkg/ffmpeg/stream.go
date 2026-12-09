@@ -17,6 +17,9 @@ type stream interface {
 	outputStream() *astiav.Stream
 	// setOutputStream binds the output stream produced by the muxer to this state.
 	setOutputStream(*astiav.Stream)
+	// setNonStrictDts records whether the output format accepts equal
+	// consecutive DTS values (AVFMT_TS_NONSTRICT); see monotonicDtsClamp.
+	setNonStrictDts(nonStrict bool)
 	// setupEncoder configures the encoder and allocates encoder resources.
 	// For copy streams this is a no-op.
 	setupEncoder(hwAccel HWAccel, outputFmt *astiav.FormatContext) error
@@ -73,6 +76,11 @@ type copyStreamState struct {
 	// timestamps go briefly backwards between adjacent display sets).
 	// NoPtsValue before the first write.
 	lastWrittenDts int64
+	// nonStrictDts is true when the output format sets AVFMT_TS_NONSTRICT
+	// (matroska does), so the muxer accepts a DTS equal to the previous one and
+	// repairNonMonotonicDts only clamps a DTS that falls below it. False (the
+	// zero value) keeps the strictly-increasing requirement.
+	nonStrictDts bool
 	// clampedCount caps log volume from repairNonMonotonicDts: only the first
 	// clamp on a stream logs a detailed warn line, and logClampSummary later
 	// emits the total. Pathological sources can regress on thousands of packets.
@@ -94,6 +102,8 @@ func (css *copyStreamState) setOutputStream(out *astiav.Stream) {
 	css.clampedCount = 0
 	css.droppedCount = 0
 }
+
+func (css *copyStreamState) setNonStrictDts(nonStrict bool) { css.nonStrictDts = nonStrict }
 
 func (css *copyStreamState) setupEncoder(_ HWAccel, _ *astiav.FormatContext) error { return nil }
 func (css *copyStreamState) encoderContext() *astiav.CodecContext                  { return nil }
@@ -250,9 +260,10 @@ func (css *copyStreamState) logDropSummary() {
 	)
 }
 
-// repairNonMonotonicDts rewrites pkt's DTS so that it is strictly greater than
-// the last DTS written to the output stream, and rewrites pkt's PTS so that it
-// is never behind its own DTS. Mirrors the clamp in
+// repairNonMonotonicDts rewrites pkt's DTS so that it does not fall below the
+// last DTS written to the output stream (and, for output formats without
+// AVFMT_TS_NONSTRICT, so that it is strictly greater than it), and rewrites
+// pkt's PTS so that it is never behind its own DTS. Mirrors the clamp in
 // fftools/ffmpeg_mux.c::mux_fixup_ts that lets the FFmpeg CLI tolerate both
 // non-monotonic DTS — from encoders that emit out-of-order DTS (notably
 // hevc_qsv on VFR sources) and from copy-path sources whose authored timestamps
@@ -261,7 +272,7 @@ func (css *copyStreamState) logDropSummary() {
 // the incoming DTS is already monotonic and its PTS is not behind it — so
 // well-formed sources produce bit-identical output.
 func (css *copyStreamState) repairNonMonotonicDts(pkt *astiav.Packet) {
-	newDts, newPts, clamped := monotonicDtsClamp(css.lastWrittenDts, pkt.Dts(), pkt.Pts())
+	newDts, newPts, clamped := monotonicDtsClamp(css.lastWrittenDts, pkt.Dts(), pkt.Pts(), css.nonStrictDts)
 	if !clamped {
 		return
 	}
@@ -301,12 +312,25 @@ func (css *copyStreamState) logClampSummary() {
 }
 
 // monotonicDtsClamp computes the DTS and PTS for an outgoing packet so that
-// (1) it carries a DTS at all, (2) that DTS is strictly greater than the
-// previous packet's DTS on the same stream, and (3) its PTS is not behind its
-// own DTS. clamped is true when any invariant had to be repaired. Pure
-// function — no I/O, no logging — so it can be unit-tested without a hardware
-// encoder or a live FormatContext. Inputs and outputs are in the muxer's stream
-// timebase.
+// (1) it carries a DTS at all, (2) that DTS is not below the lowest DTS the
+// muxer accepts after the previous packet on the same stream, and (3) its PTS
+// is not behind its own DTS. clamped is true when any invariant had to be
+// repaired. Pure function — no I/O, no logging — so it can be unit-tested
+// without a hardware encoder or a live FormatContext. Inputs and outputs are in
+// the muxer's stream timebase.
+//
+// The lowest acceptable DTS follows fftools/ffmpeg_mux.c::mux_fixup_ts:
+// lastWrittenDts + 1 for output formats that require strictly increasing DTS,
+// and lastWrittenDts itself when nonStrict is set (the output format has
+// AVFMT_TS_NONSTRICT, as matroska does). The difference matters for streams
+// whose packets are shorter than one output timebase tick: 48 kHz TrueHD access
+// units last 1/1200 s, so in matroska's 1 ms timebase about one packet in six
+// legitimately repeats the previous DTS. Bumping that packet to last+1 puts the
+// next packet's real DTS at or below the new last, so it is bumped too, and so
+// on: the whole track ends up written at one packet per tick, a 1.2x stretch.
+// With nonStrict the equal DTS passes through untouched, and a regressing or
+// missing DTS is pinned to lastWrittenDts rather than one past it, so no repair
+// can start such a cascade.
 //
 // Three repairs, each independently necessary for the copy path to survive
 // real-world sources, all mirroring clamps the FFmpeg CLI performs at its
@@ -317,13 +341,13 @@ func (css *copyStreamState) logClampSummary() {
 //     compute a decode time. Forwarding AV_NOPTS_VALUE to the muxer makes
 //     libavformat derive a DTS from the PTS, which on reordered B-frames runs
 //     backwards and is rejected ("non monotonically increasing dts"). We instead
-//     synthesize a monotonic DTS just past the previous one — mirroring the CLI's
-//     stream-copy path (of_streamcopy), which fills a running DTS estimate when
-//     the source DTS is absent. The first packet, having no prior anchor, falls
-//     back to its own PTS.
+//     synthesize the lowest DTS the muxer accepts after the previous one —
+//     mirroring the CLI's stream-copy path (of_streamcopy), which fills a
+//     running DTS estimate when the source DTS is absent. The first packet,
+//     having no prior anchor, falls back to its own PTS.
 //   - Non-monotonic DTS: an encoder (notably hevc_qsv on VFR sources) or a
-//     copy-path source can emit a DTS that regresses below the previous one;
-//     bump it just past.
+//     copy-path source can emit a DTS below the lowest the muxer accepts; raise
+//     it to that lowest value.
 //   - PTS behind DTS: libavformat rejects any packet with pts < dts (EINVAL,
 //     surfaced as "Invalid argument"); a source can carry such packets with an
 //     already-monotonic DTS, so this repair stands on its own.
@@ -332,24 +356,32 @@ func (css *copyStreamState) logClampSummary() {
 // synthesized/bumped DTS values are invisible in the output. Well-formed sources
 // (every packet has a DTS, DTS monotonic, pts >= dts) are returned unchanged, so
 // they still produce bit-identical output.
-func monotonicDtsClamp(lastWrittenDts, encDts, encPts int64) (newDts, newPts int64, clamped bool) {
+func monotonicDtsClamp(lastWrittenDts, encDts, encPts int64, nonStrict bool) (newDts, newPts int64, clamped bool) {
 	newDts = encDts
 	newPts = encPts
 
+	// minDts is only meaningful when lastWrittenDts is set; every use below is
+	// guarded by that check.
+	minDts := lastWrittenDts
+	if !nonStrict {
+		minDts++
+	}
+
 	switch {
 	case encDts == astiav.NoPtsValue:
-		// Synthesize a DTS so the muxer never sees AV_NOPTS_VALUE. Advance past
-		// the previous packet when there is one; otherwise anchor to the PTS.
+		// Synthesize a DTS so the muxer never sees AV_NOPTS_VALUE. Use the
+		// lowest DTS the muxer accepts after the previous packet when there is
+		// one; otherwise anchor to the PTS.
 		switch {
 		case lastWrittenDts != astiav.NoPtsValue:
-			newDts = lastWrittenDts + 1
+			newDts = minDts
 			clamped = true
 		case encPts != astiav.NoPtsValue:
 			newDts = encPts
 			clamped = true
 		}
-	case lastWrittenDts != astiav.NoPtsValue && encDts <= lastWrittenDts:
-		newDts = lastWrittenDts + 1
+	case lastWrittenDts != astiav.NoPtsValue && encDts < minDts:
+		newDts = minDts
 		clamped = true
 	}
 

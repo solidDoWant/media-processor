@@ -63,10 +63,11 @@ Leaving `MEDIA_H265_CRF` unset (the default) lets each encoder use its own built
 
 Some sources — most often Blu-ray rips that span a scene-change or chapter boundary the original encoder couldn't represent cleanly — carry container PTS values whose inter-frame spacing in display order is highly irregular (gaps from tens of milliseconds up to a quarter-second within a single GOP). When such a source is re-encoded through `hevc_qsv`, Intel's libmfx/oneVPL runtime computes `DecodeTimeStamp` assuming a uniform input cadence and emits one or more output packets whose DTS goes backward relative to the previous packet. The matroska muxer rejects these with `Application provided invalid, non monotonically increasing dts to muxer in stream 0`.
 
-The transcoder repairs this on the way to the muxer: when the encoder hands it a packet with DTS less than or equal to the last DTS already written for the same stream, it bumps the new DTS to `previous_dts + 1` and (if needed) raises the PTS to satisfy `DTS ≤ PTS`. A warning is logged for every clamped packet:
+The transcoder repairs this on the way to the muxer, the same way the FFmpeg CLI does. Matroska output accepts a DTS equal to the previous one, so when a packet's DTS is below the last DTS already written for the same stream, the transcoder raises it to `previous_dts`. For output formats that require strictly increasing DTS, a DTS less than or equal to the previous one is raised to `previous_dts + 1`. Either way the PTS is raised too if needed, so that `DTS ≤ PTS` holds. The same rule applies to stream-copied tracks, so a copied track whose packets legitimately repeat a DTS is left untouched. 48 kHz TrueHD in matroska is one example: its packets are shorter than matroska's 1 ms timestamp tick. The first clamped packet on a stream is logged in detail, and a summary with the total count is logged when the stream finishes:
 
 ```text
-WARN ffmpeg: clamping non-monotonic encoder DTS stream=0 encoder_dts=2337 previous_dts=2338 corrected_dts=2339
+WARN ffmpeg: clamping packet timestamps stream=0 packet_dts=2337 previous_dts=2338 corrected_dts=2338 packet_pts=2380 corrected_pts=2380
+WARN ffmpeg: clamped packet timestamps on stream stream=0 total_clamps=3
 ```
 
 Each clamp shifts the affected packet's display time by at most a few hundred milliseconds (bounded by the size of the original irregular gap). The clamp is a no-op on packets the encoder already emitted in monotonic order, so well-formed sources produce bit-identical output. `libx265` does not exhibit this defect; if you see frequent clamp warnings on QSV that you want to avoid entirely, fall back to software encoding for the affected file.
