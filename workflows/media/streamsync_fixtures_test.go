@@ -94,7 +94,7 @@ func writeSpeechWAV(t *testing.T, path string, bursts []avsync.Interval, seconds
 	binary.LittleEndian.PutUint32(pcm[40:], uint32(2*n))
 
 	for _, burst := range bursts {
-		first, last := int(burst.Start*sampleRate), min(n, int(burst.End*sampleRate))
+		first, last := max(0, int(burst.Start*sampleRate)), min(n, int(burst.End*sampleRate))
 
 		for i := first; i < last; i++ {
 			ts := float64(i) / sampleRate
@@ -154,18 +154,23 @@ func buildSyncFixtureWithSpeech(t *testing.T, speech []avsync.Interval, audio []
 	requireFFmpegCLI(t)
 
 	dir := t.TempDir()
-	wav := filepath.Join(dir, "speech.wav")
-	writeSpeechWAV(t, wav, speech, syncFixtureSeconds)
 
 	duration := strconv.FormatFloat(syncFixtureSeconds, 'f', -1, 64)
-	args := []string{"-hide_banner", "-loglevel", "error", "-y",
+	args := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-y",
 		"-f", "lavfi", "-i", "color=c=gray:s=64x64:r=5:d=" + duration}
 
-	for _, stream := range audio {
-		if stream.Offset != 0 {
-			args = append(args, "-itsoffset", strconv.FormatFloat(stream.Offset, 'f', -1, 64))
+	// Each audio stream's delay is baked into its own WAV by shifting the
+	// speech bursts, rather than with -itsoffset: the ffmpeg CLI from 8.1 on
+	// intermittently deadlocks when an -itsoffset input is combined with an
+	// output -t limit.
+	for i, stream := range audio {
+		shifted := make([]avsync.Interval, 0, len(speech))
+		for _, burst := range speech {
+			shifted = append(shifted, avsync.Interval{Start: burst.Start + stream.Offset, End: burst.End + stream.Offset})
 		}
 
+		wav := filepath.Join(dir, fmt.Sprintf("speech%d.wav", i))
+		writeSpeechWAV(t, wav, shifted, syncFixtureSeconds)
 		args = append(args, "-i", wav)
 	}
 
