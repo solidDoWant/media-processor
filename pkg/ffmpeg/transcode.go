@@ -32,6 +32,8 @@ type TranscodeBuilder struct {
 	coverArtMimeType      string         // MIME type of coverArtBytes ("image/jpeg" or "image/png")
 	cropParams            *CropParams    // crop region to apply during video encode; nil = no crop
 	h265CRF               int            // constant-quality for H.265 encoders; 0 = use encoder default
+	// timestampTransforms re-times packets of selected input streams; nil = none (see retime.go).
+	timestampTransforms map[int]TimestampTransform
 }
 
 // NewTranscode returns a builder for a transcode job from inputPath to outputPath.
@@ -286,6 +288,8 @@ func (b *TranscodeBuilder) Build() *Transcoder {
 type Transcoder struct {
 	TranscodeBuilder
 	hardwareAccelerated bool // set by Run after encoder setup
+	// outputSources maps output streams to input streams; set by Run (see retime.go).
+	outputSources []OutputStreamSource
 }
 
 // HardwareAccelerated reports whether any video stream used a hardware encoder
@@ -340,6 +344,7 @@ func (t *Transcoder) Run(ctx context.Context) error {
 	defer closeIO()
 
 	t.hardwareAccelerated = anyStreamHWAccel(streams)
+	t.outputSources = collectOutputSources(streams, downmix)
 
 	if err := outputFmt.WriteHeader(nil); err != nil {
 		return fmt.Errorf("ffmpeg: writing header: %w", err)
@@ -943,6 +948,7 @@ func (t *Transcoder) readAllPackets(ctx context.Context, inputFmt, outputFmt *as
 	}
 
 	rebase := newTimestampRebase(inputFmt)
+	retimer := newStreamRetimer(inputFmt, t.timestampTransforms)
 
 	for {
 		if err := inputFmt.ReadFrame(packet); err != nil {
@@ -962,6 +968,11 @@ func (t *Transcoder) readAllPackets(ctx context.Context, inputFmt, outputFmt *as
 		// rewrite, downmix clone — and the progress calculation all work from
 		// the rebased timestamps. See timestampRebase.
 		rebase.apply(packet)
+
+		if retimer.apply(packet) {
+			packet.Unref()
+			continue
+		}
 
 		// If this packet feeds the downmix pipeline, clone it first so that
 		// the downmix decoder can rescale timestamps independently.

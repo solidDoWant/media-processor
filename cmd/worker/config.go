@@ -346,6 +346,11 @@ func loadWorkflowConfig() (media.MediaWorkflowConfig, error) {
 		return media.MediaWorkflowConfig{}, err
 	}
 
+	syncCheck, err := loadSyncCheckConfig()
+	if err != nil {
+		return media.MediaWorkflowConfig{}, err
+	}
+
 	return media.MediaWorkflowConfig{
 		HighCardinalityLabels:    highCardinalityLabels,
 		MinCropX:                 minCropX,
@@ -358,6 +363,7 @@ func loadWorkflowConfig() (media.MediaWorkflowConfig, error) {
 		NotifyBackoffCoefficient: notifyBackoffCoefficient,
 		NotifyMaximumInterval:    notifyMaximumInterval,
 		NotifyMaximumAttempts:    notifyMaximumAttempts,
+		SyncCheck:                syncCheck,
 	}, nil
 }
 
