@@ -2,6 +2,7 @@ package ffprobe_test
 
 import (
 	"context"
+	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -75,4 +76,32 @@ func TestProbe_CancelledContext(t *testing.T) {
 	_, err := ffprobe.Probe(ctx, filepath.Join("testdata", "video.mp4"))
 	require.Error(t, err)
 	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestProbe_CommentaryDisposition(t *testing.T) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg CLI not on PATH; run inside `nix develop` to generate the synthetic fixture")
+	}
+
+	path := filepath.Join(t.TempDir(), "commentary.mkv")
+	out, err := exec.CommandContext(t.Context(), ffmpegPath, "-v", "error",
+		"-f", "lavfi", "-i", "color=c=black:s=64x64:d=1:r=10",
+		"-f", "lavfi", "-i", "sine=d=1",
+		"-f", "lavfi", "-i", "sine=d=1",
+		"-map", "0", "-map", "1", "-map", "2",
+		"-c:v", "libx264", "-c:a", "aac",
+		"-disposition:a:0", "default",
+		"-disposition:a:1", "comment",
+		path,
+	).CombinedOutput()
+	require.NoError(t, err, string(out))
+
+	info, err := ffprobe.Probe(t.Context(), path)
+	require.NoError(t, err)
+	require.Len(t, info.Streams, 3)
+
+	assert.False(t, info.Streams[0].IsCommentary)
+	assert.False(t, info.Streams[1].IsCommentary)
+	assert.True(t, info.Streams[2].IsCommentary)
 }
