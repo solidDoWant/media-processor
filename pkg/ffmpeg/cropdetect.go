@@ -127,34 +127,21 @@ func DetectCrop(ctx context.Context, inputPath string) (CropParams, error) {
 }
 
 // openInputForDetectCrop opens the input file and returns the format context
-// along with a cancelWatch function that must be called to release the
-// IOInterrupter goroutine.
+// along with a cancelWatch function that must be called, after the format
+// context has been closed and freed, to release the IOInterrupter.
 func openInputForDetectCrop(ctx context.Context, inputPath string) (*astiav.FormatContext, func(), error) {
 	inputFmt := astiav.AllocFormatContext()
 	if inputFmt == nil {
 		return nil, nil, errors.New("ffmpeg: DetectCrop: failed to allocate format context")
 	}
 
-	interrupter := astiav.NewIOInterrupter()
-	inputFmt.SetIOInterrupter(interrupter)
-
-	watchDone := make(chan struct{})
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			interrupter.Interrupt()
-		case <-watchDone:
-		}
-
-		interrupter.Free()
-	}()
-
-	cancelWatch := func() { close(watchDone) }
+	// cancelWatch frees the interrupter, so every path below must close and
+	// free inputFmt before calling it.
+	_, cancelWatch := armIOInterrupter(ctx, inputFmt)
 
 	if err := inputFmt.OpenInput(inputPath, nil, nil); err != nil {
-		cancelWatch()
 		inputFmt.Free()
+		cancelWatch()
 
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()
@@ -164,9 +151,9 @@ func openInputForDetectCrop(ctx context.Context, inputPath string) (*astiav.Form
 	}
 
 	if err := inputFmt.FindStreamInfo(nil); err != nil {
-		cancelWatch()
 		inputFmt.CloseInput()
 		inputFmt.Free()
+		cancelWatch()
 
 		if ctx.Err() != nil {
 			return nil, nil, ctx.Err()

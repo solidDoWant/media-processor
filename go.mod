@@ -3,7 +3,6 @@ module github.com/solidDoWant/media-processor
 go 1.26.0
 
 require (
-	// Needed to fix https://github.com/asticode/go-astiav/issues/182
 	github.com/asticode/go-astiav v0.43.0
 	github.com/barbashov/iso639-3 v1.0.0
 	github.com/creasty/defaults v1.11.0
