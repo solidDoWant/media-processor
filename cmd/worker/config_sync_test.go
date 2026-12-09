@@ -17,6 +17,8 @@ var syncCheckEnvVars = []string{
 	"MEDIA_SUBTITLE_SYNC_MAX_OFFSET",
 	"MEDIA_SUBTITLE_SYNC_ALIGNED_TOLERANCE",
 	"MEDIA_SUBTITLE_SYNC_MIN_CONFIDENCE",
+	"MEDIA_SUBTITLE_SYNC_MIN_CUES",
+	"MEDIA_SUBTITLE_SYNC_MIN_COVERAGE",
 	"MEDIA_AUDIO_SYNC_TOLERANCE",
 }
 
@@ -36,6 +38,8 @@ func TestLoadWorkflowConfigSyncCheck(t *testing.T) {
 				SubtitleMaxOffset:            media.DefaultSubtitleSyncMaxOffset,
 				SubtitleAlignedTolerance:     media.DefaultSubtitleSyncAlignedTolerance,
 				SubtitleMinConfidence:        media.DefaultSubtitleSyncMinConfidence,
+				SubtitleMinCues:              media.DefaultSubtitleSyncMinCues,
+				SubtitleMinCoverage:          media.DefaultSubtitleSyncMinCoverage,
 				AudioOffsetTolerance:         media.DefaultAudioSyncTolerance,
 			},
 		},
@@ -48,6 +52,8 @@ func TestLoadWorkflowConfigSyncCheck(t *testing.T) {
 				"MEDIA_SUBTITLE_SYNC_MAX_OFFSET":        "90s",
 				"MEDIA_SUBTITLE_SYNC_ALIGNED_TOLERANCE": "250ms",
 				"MEDIA_SUBTITLE_SYNC_MIN_CONFIDENCE":    "12.5",
+				"MEDIA_SUBTITLE_SYNC_MIN_CUES":          "80",
+				"MEDIA_SUBTITLE_SYNC_MIN_COVERAGE":      "0.1",
 				"MEDIA_AUDIO_SYNC_TOLERANCE":            "40ms",
 			},
 			expected: media.SyncCheckConfig{
@@ -57,6 +63,8 @@ func TestLoadWorkflowConfigSyncCheck(t *testing.T) {
 				SubtitleMaxOffset:            90 * time.Second,
 				SubtitleAlignedTolerance:     250 * time.Millisecond,
 				SubtitleMinConfidence:        12.5,
+				SubtitleMinCues:              80,
+				SubtitleMinCoverage:          0.1,
 				AudioOffsetTolerance:         40 * time.Millisecond,
 			},
 		},
@@ -83,6 +91,16 @@ func TestLoadWorkflowConfigSyncCheck(t *testing.T) {
 		{
 			name:    "non-numeric confidence",
 			env:     map[string]string{"MEDIA_SUBTITLE_SYNC_MIN_CONFIDENCE": "high"},
+			errFunc: require.Error,
+		},
+		{
+			name:    "zero minimum cues",
+			env:     map[string]string{"MEDIA_SUBTITLE_SYNC_MIN_CUES": "0"},
+			errFunc: require.Error,
+		},
+		{
+			name:    "coverage above one",
+			env:     map[string]string{"MEDIA_SUBTITLE_SYNC_MIN_COVERAGE": "2"},
 			errFunc: require.Error,
 		},
 	}

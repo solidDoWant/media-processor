@@ -2,6 +2,7 @@ package avsync
 
 import (
 	"math"
+	"slices"
 )
 
 // FrameRateScales are the playback-speed ratios between common film and
@@ -25,12 +26,20 @@ type SubtitleFit struct {
 	// Score is the fraction of total cue time that overlaps detected speech
 	// at the best fit.
 	Score float64
-	// ZeroScore is the same fraction for the stream as authored (offset 0,
-	// scale 1).
-	ZeroScore float64
-	// Confidence is how far the best score stands out from the scores at all
-	// other offsets tried for the same scale, in standard deviations. Random
-	// cue placement typically stays below ~4.
+	// AuthoredScore is the same fraction for the stream as authored (offset
+	// 0, scale 1).
+	AuthoredScore float64
+	// BackgroundScore is the median overlap fraction at scale 1 over the
+	// offsets more than 5 s away from the as-authored position: what a
+	// subtitle stream unrelated to this audio typically scores.
+	BackgroundScore float64
+	// BackgroundSpread is the robust standard deviation (1.4826 × median
+	// absolute deviation) of those background scores.
+	BackgroundSpread float64
+	// Confidence is how far the best score stands out from the scores at
+	// offsets more than 5 s away from it, in standard deviations. Random cue
+	// placement typically stays below ~4. On dense dialogue, where most of
+	// the audio is speech, even correct fits can score low.
 	Confidence float64
 }
 
@@ -80,7 +89,8 @@ func FitSubtitle(speech []bool, cues []Interval, maxOffset float64) (fit Subtitl
 		overlaps := corr.correlate(cueSignal)
 
 		if scale == 1 {
-			fit.ZeroScore = overlaps[maxLag] / cueBins
+			fit.AuthoredScore = overlaps[maxLag] / cueBins
+			fit.BackgroundScore, fit.BackgroundSpread = background(overlaps, maxLag, cueBins)
 		}
 
 		bestLag, bestOverlap := 0, math.Inf(-1)
@@ -111,6 +121,55 @@ func FitSubtitle(speech []bool, cues []Interval, maxOffset float64) (fit Subtitl
 	}
 
 	return fit, true
+}
+
+// minBackgroundSamples is the fewest lags needed outside the exclusion zone
+// for the background estimate; with a smaller search range every lag is used.
+const minBackgroundSamples = 100
+
+// background returns the median and robust spread of the overlap fractions
+// at lags more than peakExclusionBins away from centre (the as-authored
+// position).
+func background(overlaps []float64, centre int, cueBins float64) (median, spread float64) {
+	samples := make([]float64, 0, len(overlaps))
+
+	for i, overlap := range overlaps {
+		if abs(i-centre) > peakExclusionBins {
+			samples = append(samples, overlap/cueBins)
+		}
+	}
+
+	if len(samples) < minBackgroundSamples {
+		samples = samples[:0]
+		for _, overlap := range overlaps {
+			samples = append(samples, overlap/cueBins)
+		}
+	}
+
+	median = medianOf(samples)
+
+	deviations := make([]float64, len(samples))
+	for i, sample := range samples {
+		deviations[i] = math.Abs(sample - median)
+	}
+
+	return median, 1.4826 * medianOf(deviations)
+}
+
+// medianOf returns the median of values, reordering them.
+func medianOf(values []float64) float64 {
+	if len(values) == 0 {
+		return 0
+	}
+
+	slices.Sort(values)
+
+	middle := len(values) / 2
+	if len(values)%2 == 1 {
+		return values[middle]
+	}
+
+	return (values[middle-1] + values[middle]) / 2
 }
 
 // rasterize converts cue intervals, scaled by scale, into a per-bin 0/1

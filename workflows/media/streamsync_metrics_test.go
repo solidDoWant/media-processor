@@ -121,3 +121,28 @@ func TestTranscodeActivity_OutputDurationMismatchEmitsCounter(t *testing.T) {
 	counter := findCounter(t, scope.Snapshot(), metricOutputDurationMismatch, map[string]string{"media_type": "movie", "mapping_name": "downloads"})
 	assert.EqualValues(t, 1, counter.Value())
 }
+
+func TestTranscodeActivity_UnusableSpeechEmitsCounter(t *testing.T) {
+	src := buildSyncFixtureWithSpeech(t, denseSpeech(),
+		[]syncFixtureAudio{{}},
+		[]syncFixtureSubtitle{{Cues: randomIntervals(99, syncFixtureSeconds-5, 0.8, 3.0, 0.6, 4.0)}},
+	)
+
+	probe, err := RunProbe(t.Context(), src, "", true, true)
+	require.NoError(t, err)
+
+	scope := tally.NewTestScope("", nil)
+	a, env := newActivityEnv(t, MediaWorkflowConfig{}, &stubLibraryClient{}, &stubLibraryClient{}, &webhook.Client{}, scope)
+
+	input := MediaInput{FilePath: src, MediaType: medialib.MovieType, MappingName: "downloads", OutputPath: t.TempDir()}
+	_, err = env.ExecuteActivity(a.Transcode, input, probe, DetectCropOutput{})
+	require.NoError(t, err)
+
+	snap := scope.Snapshot()
+	base := map[string]string{"media_type": "movie", "mapping_name": "downloads"}
+
+	assert.EqualValues(t, 1, findCounter(t, snap, metricSubtitleSyncSpeechUnusable, base).Value())
+
+	inconclusive := map[string]string{"media_type": "movie", "mapping_name": "downloads", "stream_type": "subtitle", "outcome": SyncOutcomeInconclusive}
+	assert.EqualValues(t, 1, findCounter(t, snap, metricSyncStreamsChecked, inconclusive).Value())
+}

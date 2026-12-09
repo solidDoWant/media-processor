@@ -388,3 +388,33 @@ func TestAccumulatorPlacesWindowsOnTheTimeline(t *testing.T) {
 	assert.True(t, math.IsNaN(float64(activity.EnvelopeDB[2000])), "bins between windows are undecoded")
 	assert.InDelta(t, 10*math.Log10(0.25), activity.EnvelopeDB[3050], 0.01)
 }
+
+func TestFitSubtitleReportsAuthoredAndBackgroundScores(t *testing.T) {
+	const seconds = 1800.0
+
+	dialogue := syntheticDialogue(11, seconds-60)
+	speech := speechFromIntervals(dialogue, seconds, 0.15, 5)
+
+	t.Run("aligned cues score as authored far above the background", func(t *testing.T) {
+		fit, ok := FitSubtitle(speech, dialogue, 60)
+		require.True(t, ok)
+
+		assert.InDelta(t, fit.Score, fit.AuthoredScore, 1e-9, "fit: %+v", fit)
+		assert.Positive(t, fit.BackgroundSpread, "fit: %+v", fit)
+		assert.Greater(t, fit.AuthoredScore, fit.BackgroundScore+5*fit.BackgroundSpread, "fit: %+v", fit)
+	})
+
+	t.Run("delayed cues score as authored well below the best fit", func(t *testing.T) {
+		fit, ok := FitSubtitle(speech, mapIntervals(dialogue, 1, 2.5), 60)
+		require.True(t, ok)
+
+		assert.Greater(t, fit.Score, fit.AuthoredScore*1.2, "fit: %+v", fit)
+	})
+
+	t.Run("random cues score as authored the same as the background", func(t *testing.T) {
+		fit, ok := FitSubtitle(speech, syntheticDialogue(77, seconds-60), 60)
+		require.True(t, ok)
+
+		assert.InDelta(t, fit.BackgroundScore, fit.AuthoredScore, 2*fit.BackgroundSpread, "fit: %+v", fit)
+	})
+}

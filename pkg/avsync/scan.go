@@ -37,6 +37,8 @@ type Extent struct {
 	Packets int
 	// AttachedPicture is true for cover-art "video" streams.
 	AttachedPicture bool
+	// Forced is true for streams carrying the forced disposition flag.
+	Forced bool
 }
 
 // Span is End-Start, or zero for a stream with no packets.
@@ -125,6 +127,7 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResult, error) {
 		params := stream.CodecParameters()
 		extent := Extent{MediaType: mediaTypeOf(params.MediaType())}
 		extent.AttachedPicture = stream.DispositionFlags().Has(astiav.DispositionFlagAttachedPic)
+		extent.Forced = stream.DispositionFlags().Has(astiav.DispositionFlagForced)
 		result.Extents[index] = extent
 
 		if req.CollectCues && params.MediaType() == astiav.MediaTypeSubtitle {

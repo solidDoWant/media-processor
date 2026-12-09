@@ -133,8 +133,9 @@ type syncFixtureAudio struct {
 
 // syncFixtureSubtitle describes one English SubRip stream of a sync fixture.
 type syncFixtureSubtitle struct {
-	Cues  []avsync.Interval
-	Title string
+	Cues   []avsync.Interval
+	Title  string
+	Forced bool
 }
 
 // buildSyncFixture muxes a tiny H.264 video, the given audio streams (all
@@ -142,11 +143,19 @@ type syncFixtureSubtitle struct {
 // CLI, and returns its path. Every stream is tagged English.
 func buildSyncFixture(t *testing.T, audio []syncFixtureAudio, subtitles []syncFixtureSubtitle) string {
 	t.Helper()
+
+	return buildSyncFixtureWithSpeech(t, speechBursts(), audio, subtitles)
+}
+
+// buildSyncFixtureWithSpeech is buildSyncFixture with caller-chosen speech
+// bursts.
+func buildSyncFixtureWithSpeech(t *testing.T, speech []avsync.Interval, audio []syncFixtureAudio, subtitles []syncFixtureSubtitle) string {
+	t.Helper()
 	requireFFmpegCLI(t)
 
 	dir := t.TempDir()
 	wav := filepath.Join(dir, "speech.wav")
-	writeSpeechWAV(t, wav, speechBursts(), syncFixtureSeconds)
+	writeSpeechWAV(t, wav, speech, syncFixtureSeconds)
 
 	duration := strconv.FormatFloat(syncFixtureSeconds, 'f', -1, 64)
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
@@ -192,8 +201,19 @@ func buildSyncFixture(t *testing.T, audio []syncFixtureAudio, subtitles []syncFi
 		}
 	}
 
-	if len(subtitles) > 0 {
-		args = append(args, "-disposition:s:0", "default")
+	for i, subtitle := range subtitles {
+		var flags []string
+		if i == 0 {
+			flags = append(flags, "default")
+		}
+
+		if subtitle.Forced {
+			flags = append(flags, "forced")
+		}
+
+		if len(flags) > 0 {
+			args = append(args, fmt.Sprintf("-disposition:s:%d", i), strings.Join(flags, "+"))
+		}
 	}
 
 	out := filepath.Join(dir, "fixture.mkv")

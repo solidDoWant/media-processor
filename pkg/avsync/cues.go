@@ -132,3 +132,20 @@ func pgsCompositionObjects(payload []byte) (objects int, ok bool) {
 
 	return 0, false
 }
+
+// CueSeconds returns the total time covered by cues, counting overlapping
+// cues once. cues must be sorted by start time, as Scan returns them.
+func CueSeconds(cues []Interval) float64 {
+	var total, coveredUntil float64
+
+	for _, cue := range cues {
+		start := max(cue.Start, coveredUntil)
+		if cue.End > start {
+			total += cue.End - start
+		}
+
+		coveredUntil = max(coveredUntil, cue.End)
+	}
+
+	return total
+}

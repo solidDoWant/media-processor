@@ -25,6 +25,9 @@ const (
 	// metricOutputDurationMismatch counts transcodes failed because an output
 	// stream's duration did not match its source stream's.
 	metricOutputDurationMismatch = "media_workflow_output_duration_mismatch"
+	// metricSubtitleSyncSpeechUnusable counts files whose subtitle streams
+	// were all kept unchanged because speech detection was unusable.
+	metricSubtitleSyncSpeechUnusable = "media_workflow_subtitle_sync_speech_unusable_files"
 )
 
 // syncCorrectionBuckets: 0.25 s → 64 s, doubling each step (9 buckets),
@@ -62,6 +65,10 @@ func emitSyncMetrics(ctx context.Context, input MediaInput, report *SyncReport) 
 
 	for _, result := range report.Audio {
 		count("audio", result.Outcome)
+	}
+
+	if report.SpeechUnusable {
+		handler.WithTags(baseTags(input)).Counter(metricSubtitleSyncSpeechUnusable).Inc(1)
 	}
 
 	for _, reason := range report.FlagReasons {

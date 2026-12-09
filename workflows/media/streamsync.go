@@ -22,6 +22,8 @@ const (
 	DefaultSubtitleSyncMaxOffset        = 60 * time.Second
 	DefaultSubtitleSyncAlignedTolerance = 500 * time.Millisecond
 	DefaultSubtitleSyncMinConfidence    = 8.0
+	DefaultSubtitleSyncMinCues          = 50
+	DefaultSubtitleSyncMinCoverage      = 0.05
 	DefaultAudioSyncTolerance           = 100 * time.Millisecond
 )
 
@@ -33,16 +35,23 @@ const (
 	// than the output check.
 	videoDurationTolerance      = 2.0
 	videoDurationToleranceRatio = 0.02
-	// minSubtitleCues is the fewest cues a stream needs before its alignment
-	// is judged; sparser streams (e.g. forced-only) are left untouched.
-	minSubtitleCues = 10
 	// minSpeechFraction and maxSpeechFraction bound the share of the main
-	// audio classified as speech for the detection to be trusted.
+	// audio classified as speech for the detection to be trusted. On dense
+	// dialogue the detector marks most of the audio as speech, the
+	// cue/speech correlation goes flat, and correct and wrong subtitles can
+	// no longer be told apart.
 	minSpeechFraction = 0.02
-	maxSpeechFraction = 0.95
+	maxSpeechFraction = 0.80
 	// alignedScoreMargin treats a stream as aligned when its as-authored
 	// score is within this fraction of the best score found.
 	alignedScoreMargin = 0.02
+	// minCorrectionGain is how much better, relative to the as-authored
+	// score, the best fit must score before a correction is applied.
+	minCorrectionGain = 0.05
+	// backgroundMarginSpreads is how many background spreads the as-authored
+	// score may sit above the background score and still count as "no better
+	// than background" (a stream unrelated to the audio).
+	backgroundMarginSpreads = 1.0
 	// audioSyncMaxLag is the largest audio-vs-audio offset searched for.
 	audioSyncMaxLag = 5.0
 	// audioWindowSeconds is the length of each audio comparison window.
@@ -60,6 +69,13 @@ const (
 	SyncOutcomeDropped      = "dropped"
 	SyncOutcomeFlagged      = "flagged"
 	SyncOutcomeInconclusive = "inconclusive"
+	// SyncOutcomeUncertain marks a subtitle stream kept unchanged because no
+	// fit was confident enough to correct it, yet its as-authored timing
+	// still matches the speech better than an unrelated stream would.
+	SyncOutcomeUncertain = "uncertain"
+	// SyncOutcomeSkipped marks a subtitle stream kept unchanged without being
+	// judged because it is forced or too sparse.
+	SyncOutcomeSkipped = "skipped"
 )
 
 // Reasons a file is flagged for manual review.
@@ -87,8 +103,17 @@ type SyncCheckConfig struct {
 	// aligned; such streams are left untouched.
 	SubtitleAlignedTolerance time.Duration
 	// SubtitleMinConfidence is the lowest fit confidence (z-score of the best
-	// cue/speech overlap) accepted. Streams below it are dropped.
+	// cue/speech overlap) at which a correction is applied. Streams below it
+	// are kept unchanged unless their as-authored timing is no better than
+	// background, in which case they are dropped.
 	SubtitleMinConfidence float64
+	// SubtitleMinCues is the fewest cues a subtitle stream needs to be
+	// judged. Sparser streams are kept unchanged.
+	SubtitleMinCues int
+	// SubtitleMinCoverage is the smallest fraction of the runtime a subtitle
+	// stream's cues must cover to be judged. Sparser streams are kept
+	// unchanged.
+	SubtitleMinCoverage float64
 	// AudioOffsetTolerance is the largest offset between two audio streams of
 	// the same programme still treated as in sync.
 	AudioOffsetTolerance time.Duration
@@ -115,6 +140,14 @@ func (c SyncCheckConfig) withDefaults() SyncCheckConfig {
 		c.SubtitleMinConfidence = DefaultSubtitleSyncMinConfidence
 	}
 
+	if c.SubtitleMinCues <= 0 {
+		c.SubtitleMinCues = DefaultSubtitleSyncMinCues
+	}
+
+	if c.SubtitleMinCoverage <= 0 {
+		c.SubtitleMinCoverage = DefaultSubtitleSyncMinCoverage
+	}
+
 	if c.AudioOffsetTolerance <= 0 {
 		c.AudioOffsetTolerance = DefaultAudioSyncTolerance
 	}
@@ -130,6 +163,12 @@ type SubtitleSyncResult struct {
 	Scale      float64 `json:"scale,omitempty"`
 	Score      float64 `json:"score,omitempty"`
 	Confidence float64 `json:"confidence,omitempty"`
+	// AuthoredScore and BackgroundScore are the cue/speech overlap of the
+	// stream as authored and of a typical unrelated placement.
+	AuthoredScore   float64 `json:"authored_score,omitempty"`
+	BackgroundScore float64 `json:"background_score,omitempty"`
+	// Reason explains skipped and inconclusive outcomes.
+	Reason string `json:"reason,omitempty"`
 }
 
 // AudioSyncResult records the audio-vs-audio decision for one audio stream.
@@ -146,6 +185,9 @@ type SyncReport struct {
 	Subtitles   []SubtitleSyncResult `json:"subtitles,omitempty"`
 	Audio       []AudioSyncResult    `json:"audio,omitempty"`
 	FlagReasons []string             `json:"flag_reasons,omitempty"`
+	// SpeechUnusable is true when subtitle streams were kept unchanged because
+	// the share of the main audio detected as speech was implausible.
+	SpeechUnusable bool `json:"speech_unusable,omitempty"`
 }
 
 // streamSyncPlan is the outcome of the pre-transcode analysis: which streams
@@ -265,7 +307,12 @@ func planStreamSync(ctx context.Context, filePath string, durationSeconds float6
 			slog.Int("stream", main.Index))
 	}
 
-	plan.checkSubtitles(ctx, scan, retainedSubtitles, mainDropped)
+	runtimeSeconds := durationSeconds
+	if video, ok := videoExtent(plan.sourceExtents); ok && video.Span() > 0 {
+		runtimeSeconds = video.Span()
+	}
+
+	plan.checkSubtitles(ctx, scan, retainedSubtitles, mainDropped, runtimeSeconds)
 
 	return plan, nil
 }
@@ -579,16 +626,55 @@ func (p *streamSyncPlan) checkAudio(ctx context.Context, scan *avsync.ScanResult
 	return mainDropped
 }
 
+// Reasons recorded on skipped and inconclusive subtitle results.
+const (
+	subtitleReasonForced         = "forced"
+	subtitleReasonTooFewCues     = "too_few_cues"
+	subtitleReasonLowCoverage    = "low_coverage"
+	subtitleReasonSpeechUnusable = "speech_unusable"
+	subtitleReasonMainDropped    = "main_audio_dropped"
+	subtitleReasonNoFit          = "no_fit"
+)
+
+// isForcedSubtitle reports whether a subtitle stream is a forced-only track,
+// by disposition or by title. Forced tracks only cover foreign-language or
+// on-screen text, so they are too sparse to judge.
+func isForcedSubtitle(stream StreamInfo, extent avsync.Extent) bool {
+	return extent.Forced || strings.Contains(strings.ToLower(stream.Title), "forced")
+}
+
+// subtitleSkipReason returns why a stream is kept without being judged, or ""
+// when it should be judged.
+func (p *streamSyncPlan) subtitleSkipReason(stream StreamInfo, cues []avsync.Interval, runtimeSeconds float64) string {
+	switch {
+	case isForcedSubtitle(stream, p.sourceExtents[stream.Index]):
+		return subtitleReasonForced
+	case len(cues) < p.cfg.SubtitleMinCues:
+		return subtitleReasonTooFewCues
+	case runtimeSeconds > 0 && avsync.CueSeconds(cues)/runtimeSeconds < p.cfg.SubtitleMinCoverage:
+		return subtitleReasonLowCoverage
+	}
+
+	return ""
+}
+
 // checkSubtitles fits every retained subtitle stream against the speech
-// detected in the main audio stream and records the decision.
-func (p *streamSyncPlan) checkSubtitles(ctx context.Context, scan *avsync.ScanResult, retainedSubtitles []StreamInfo, mainDropped bool) {
+// detected in the main audio stream and records the decision. Anything that
+// cannot be judged reliably is kept unchanged.
+func (p *streamSyncPlan) checkSubtitles(ctx context.Context, scan *avsync.ScanResult, retainedSubtitles []StreamInfo, mainDropped bool, runtimeSeconds float64) {
 	speechFraction := scan.Speech.SpeechFraction()
 	speechUsable := !mainDropped && scan.Speech != nil &&
 		speechFraction >= minSpeechFraction && speechFraction <= maxSpeechFraction
 
 	if !speechUsable && len(retainedSubtitles) > 0 {
-		slog.InfoContext(ctx, "stream sync: speech detection unusable; leaving subtitle streams untouched",
+		if !mainDropped {
+			p.report.SpeechUnusable = true
+		}
+
+		slog.InfoContext(ctx, "stream sync: speech detection unusable; keeping every subtitle stream unchanged",
 			slog.Float64("speech_fraction", speechFraction),
+			slog.Float64("min_speech_fraction", minSpeechFraction),
+			slog.Float64("max_speech_fraction", maxSpeechFraction),
 			slog.Bool("main_audio_dropped", mainDropped),
 		)
 	}
@@ -597,27 +683,47 @@ func (p *streamSyncPlan) checkSubtitles(ctx context.Context, scan *avsync.ScanRe
 		result := SubtitleSyncResult{Index: stream.Index, Outcome: SyncOutcomeInconclusive}
 		cues := scan.Cues[stream.Index]
 
-		if speechUsable && len(cues) >= minSubtitleCues {
-			fit, ok := avsync.FitSubtitle(scan.Speech.Speech, cues, p.cfg.SubtitleMaxOffset.Seconds())
-			if ok {
-				result.Offset, result.Scale = fit.Offset, fit.Scale
-				result.Score, result.Confidence = fit.Score, fit.Confidence
-				result.Outcome = p.decideSubtitle(fit)
+		switch {
+		case mainDropped:
+			result.Reason = subtitleReasonMainDropped
+		case !speechUsable:
+			result.Reason = subtitleReasonSpeechUnusable
+		default:
+			if reason := p.subtitleSkipReason(stream, cues, runtimeSeconds); reason != "" {
+				result.Outcome, result.Reason = SyncOutcomeSkipped, reason
+				break
 			}
+
+			fit, ok := avsync.FitSubtitle(scan.Speech.Speech, cues, p.cfg.SubtitleMaxOffset.Seconds())
+			if !ok {
+				result.Reason = subtitleReasonNoFit
+				break
+			}
+
+			result.Offset, result.Scale = fit.Offset, fit.Scale
+			result.Score, result.Confidence = fit.Score, fit.Confidence
+			result.AuthoredScore, result.BackgroundScore = fit.AuthoredScore, fit.BackgroundScore
+			result.Outcome = p.decideSubtitle(fit)
 		}
 
 		attrs := []any{
 			slog.Int("stream", stream.Index),
 			slog.String("outcome", result.Outcome),
+			slog.String("reason", result.Reason),
 			slog.Int("cues", len(cues)),
+			slog.Float64("cue_coverage", safeRatio(avsync.CueSeconds(cues), runtimeSeconds)),
 			slog.Float64("offset_seconds", result.Offset),
 			slog.Float64("scale", result.Scale),
 			slog.Float64("score", result.Score),
+			slog.Float64("authored_score", result.AuthoredScore),
+			slog.Float64("background_score", result.BackgroundScore),
 			slog.Float64("confidence", result.Confidence),
 			slog.Float64("speech_fraction", speechFraction),
 			slog.Float64("min_confidence", p.cfg.SubtitleMinConfidence),
 			slog.Duration("aligned_tolerance", p.cfg.SubtitleAlignedTolerance),
 			slog.Duration("max_offset", p.cfg.SubtitleMaxOffset),
+			slog.Int("min_cues", p.cfg.SubtitleMinCues),
+			slog.Float64("min_coverage", p.cfg.SubtitleMinCoverage),
 		}
 
 		switch result.Outcome {
@@ -631,7 +737,9 @@ func (p *streamSyncPlan) checkSubtitles(ctx context.Context, scan *avsync.ScanRe
 		case SyncOutcomeDropped:
 			p.dropped[stream.Index] = true
 
-			slog.WarnContext(ctx, "stream sync: dropping subtitle stream with no confident alignment", attrs...)
+			slog.WarnContext(ctx, "stream sync: dropping subtitle stream whose timing is no better than an unrelated stream", attrs...)
+		case SyncOutcomeUncertain:
+			slog.WarnContext(ctx, "stream sync: keeping subtitle stream unchanged; fit not confident enough to correct", attrs...)
 		default:
 			slog.InfoContext(ctx, "stream sync: subtitle stream checked", attrs...)
 		}
@@ -641,21 +749,28 @@ func (p *streamSyncPlan) checkSubtitles(ctx context.Context, scan *avsync.ScanRe
 	}
 }
 
-// decideSubtitle maps a fit to an outcome.
+// decideSubtitle maps a fit to an outcome. Keeping the stream unchanged is
+// the default; a correction needs a confident fit that clearly beats the
+// stream as authored, and a drop needs the as-authored timing to be no
+// better than an unrelated stream's.
 func (p *streamSyncPlan) decideSubtitle(fit avsync.SubtitleFit) string {
-	if fit.Confidence < p.cfg.SubtitleMinConfidence {
-		return SyncOutcomeDropped
-	}
-
 	if fit.Scale == 1 && math.Abs(fit.Offset) <= p.cfg.SubtitleAlignedTolerance.Seconds() {
 		return SyncOutcomeAligned
 	}
 
-	if fit.ZeroScore >= fit.Score*(1-alignedScoreMargin) {
+	if fit.AuthoredScore >= fit.Score*(1-alignedScoreMargin) {
 		return SyncOutcomeAligned
 	}
 
-	return SyncOutcomeCorrected
+	if fit.Confidence >= p.cfg.SubtitleMinConfidence && fit.Score >= fit.AuthoredScore*(1+minCorrectionGain) {
+		return SyncOutcomeCorrected
+	}
+
+	if fit.AuthoredScore <= fit.BackgroundScore+backgroundMarginSpreads*fit.BackgroundSpread {
+		return SyncOutcomeDropped
+	}
+
+	return SyncOutcomeUncertain
 }
 
 // dropIndices returns every stream index the plan removes.

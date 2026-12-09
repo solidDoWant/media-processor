@@ -43,6 +43,16 @@ func loadSyncCheckConfig() (media.SyncCheckConfig, error) {
 		return media.SyncCheckConfig{}, err
 	}
 
+	minCues, err := parsePositiveInt("MEDIA_SUBTITLE_SYNC_MIN_CUES", media.DefaultSubtitleSyncMinCues)
+	if err != nil {
+		return media.SyncCheckConfig{}, err
+	}
+
+	minCoverage, err := parseUnitFloat("MEDIA_SUBTITLE_SYNC_MIN_COVERAGE", media.DefaultSubtitleSyncMinCoverage)
+	if err != nil {
+		return media.SyncCheckConfig{}, err
+	}
+
 	audioTolerance, err := parsePositiveTimeout("MEDIA_AUDIO_SYNC_TOLERANCE", media.DefaultAudioSyncTolerance)
 	if err != nil {
 		return media.SyncCheckConfig{}, err
@@ -55,6 +65,8 @@ func loadSyncCheckConfig() (media.SyncCheckConfig, error) {
 		SubtitleMaxOffset:            maxOffset,
 		SubtitleAlignedTolerance:     alignedTolerance,
 		SubtitleMinConfidence:        minConfidence,
+		SubtitleMinCues:              minCues,
+		SubtitleMinCoverage:          minCoverage,
 		AudioOffsetTolerance:         audioTolerance,
 	}, nil
 }
