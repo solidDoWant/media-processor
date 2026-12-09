@@ -17,7 +17,7 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        libav-minimal = pkgs.ffmpeg-headless.overrideAttrs (old:
+        libav-minimal = pkgs.ffmpeg_8-headless.overrideAttrs (old:
           let
             # Packages whose corresponding FFmpeg feature flag is disabled below.
             # Filtering them out of buildInputs prevents the linker from pulling
@@ -198,7 +198,7 @@
             pkgs.docker
             pkgs.docker-compose
             pkgs.pkg-config
-            pkgs.ffmpeg-full           # pre-built in cache with --enable-libvpl
+            pkgs.ffmpeg_8-full           # pre-built in cache with --enable-libvpl
             pkgs.intel-media-driver   # VA-API driver (iHD) for 8th-gen+ Intel iGPU
             pkgs.vpl-gpu-rt            # oneVPL GPU runtime (libmfx-gen); required by libvpl dispatcher
             pkgs.direnv
@@ -210,7 +210,7 @@
             ccusage
           ];
           buildInputs = [
-            pkgs.ffmpeg-full.dev
+            pkgs.ffmpeg_8-full.dev
           ];
           # Point libva at the Nix-built iHD driver so QSV can open an MFX session.
           # iHD supports Broadwell and later; swap LIBVA_DRIVER_NAME=i965 for older hardware.
