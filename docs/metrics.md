@@ -47,6 +47,19 @@ For Kubernetes, ensure `terminationGracePeriodSeconds` on the worker pod is at l
 
 End-to-end workflow latency, schedule-to-start latency, retry counts, and worker poll metrics are emitted by the Temporal SDK — see the [Temporal SDK metrics section](#worker--temporal-sdk) below. Per-activity execution latency is also available there, but only with SDK tags; the application-side `media_workflow_transcode_duration_seconds` above carries the media-domain tags needed to slice runtime by codec, hardware acceleration, and crop.
 
+### Worker — stream timing checks
+
+Emitted by the transcode activity for the checks described in [configuration.md](configuration.md#stream-timing-checks). Every series carries the base `media_type` and `mapping_name` labels. Not emitted when an existing output is reused.
+
+| Metric                                                | Type      | Unit    | Labels                    | Description                                                                                                                                                                                                                  |
+| ----------------------------------------------------- | --------- | ------- | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `media_workflow_sync_streams_checked_total`           | counter   | —       | `stream_type`, `outcome`  | Streams that went through a timing check. `stream_type` is `subtitle` or `audio`. `outcome` is `aligned`, `corrected` (subtitles only), `dropped`, `flagged` (audio only) or `inconclusive`.                                 |
+| `media_workflow_subtitle_sync_correction_seconds`     | histogram | seconds | `scale`                   | Absolute offset applied to each corrected subtitle stream. `scale` is the frame-rate factor applied with it (`1.0000` when only an offset was needed, `0.9590` for 25 → 23.976, and so on).                                  |
+| `media_workflow_sync_flagged_files_total`             | counter   | —       | `reason`                  | Files flagged for manual review. `reason` is `audio_desync` (audio streams of the same programme disagree and none could be singled out to drop) or `source_duration_mismatch` (a source audio or subtitle stream's duration is far from the video's). The file is still processed. |
+| `media_workflow_output_duration_mismatch_total`       | counter   | —       | —                         | Transcodes failed because an output stream's duration did not match its source stream's. The output is not published. Any increase points at a media-processor bug.                                                         |
+
+A rising `outcome="dropped"` or `outcome="corrected"` rate across a batch, or any `media_workflow_output_duration_mismatch_total`, is worth investigating. The matching worker log lines start with `stream sync:`.
+
 ### Worker — transcode admission controller
 
 These metrics describe the GPU-aware Temporal slot supplier that gates transcode-activity admission. They are **only emitted on workers whose `WORKER_ACTIVITIES` set includes `transcode`**; pods that don't run the transcode activity register no `media_worker_transcode_*` series. See [configuration.md](configuration.md#transcode-admission-controller) for the operator-tunable inputs and [hardware-acceleration.md](hardware-acceleration.md#static-cap-fallback) for the fallback rules.
@@ -126,6 +139,10 @@ Worker application metrics carry the tags listed below. Per-metric coverage vari
 | `media_workflow_import_skipped_not_in_library_total` | `media_type`, `mapping_name`                                                                                                                           |
 | `media_workflow_import_skipped_not_upgrade_total`    | `media_type`, `mapping_name`                                                                                                                           |
 | `media_workflow_metrics_errors_total`                | _(none)_                                                                                                                                               |
+| `media_workflow_sync_streams_checked_total`          | `media_type`, `mapping_name`, `stream_type`, `outcome`                                                                                                 |
+| `media_workflow_subtitle_sync_correction_seconds`    | `media_type`, `mapping_name`, `scale`                                                                                                                  |
+| `media_workflow_sync_flagged_files_total`            | `media_type`, `mapping_name`, `reason`                                                                                                                 |
+| `media_workflow_output_duration_mismatch_total`      | `media_type`, `mapping_name`                                                                                                                           |
 
 ### Worker — Temporal SDK tags
 

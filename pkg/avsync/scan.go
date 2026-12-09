@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
-	"time"
 
 	"github.com/asticode/go-astiav"
 )
@@ -15,9 +14,6 @@ import (
 // windowMargin is decoded on either side of each window so the envelope
 // comparison has data to slide into at its maximum lag.
 const windowMargin = 6.0
-
-// progressInterval throttles ScanRequest.Progress callbacks.
-const progressInterval = 5 * time.Second
 
 // MediaType identifies the kind of stream an Extent describes.
 type MediaType string
@@ -66,9 +62,6 @@ type ScanRequest struct {
 	Windows []Window
 	// CollectCues enables cue extraction from subtitle streams.
 	CollectCues bool
-	// Progress, when non-nil, is called periodically during the scan so long
-	// scans can signal liveness.
-	Progress func()
 }
 
 // ScanResult is the outcome of Scan.
@@ -161,8 +154,6 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResult, error) {
 	packet := astiav.AllocPacket()
 	defer packet.Free()
 
-	lastProgress := time.Now()
-
 	for {
 		if err := inputFmt.ReadFrame(packet); err != nil {
 			if errors.Is(err, astiav.ErrEof) {
@@ -215,12 +206,6 @@ func Scan(ctx context.Context, req ScanRequest) (*ScanResult, error) {
 		}
 
 		packet.Unref()
-
-		if req.Progress != nil && time.Since(lastProgress) >= progressInterval {
-			req.Progress()
-
-			lastProgress = time.Now()
-		}
 	}
 
 	for index, builder := range cueBuilders {

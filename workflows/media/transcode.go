@@ -135,6 +135,9 @@ type TranscodeOutput struct {
 	// encoder fell back to software (e.g. libx265) even if
 	// MEDIA_HARDWARE_DEVICE_PATH is set.
 	HardwareAccelerated bool `json:"hardware_accelerated,omitempty"`
+	// Sync summarises the stream timing checks (see streamsync.go). Nil when
+	// the existing output was reused.
+	Sync *SyncReport `json:"sync,omitempty"`
 }
 
 // codecName returns a human-readable name for a codec, matching the names used
@@ -195,6 +198,9 @@ type TranscodeRequest struct {
 	// embeddable image, transcoding proceeds without an embedded attachment and
 	// ArtworkFetchSkipped is set to true.
 	Library medialib.ArrLibrary
+	// SyncCheck configures the stream timing checks (see streamsync.go).
+	// Zero-valued fields take their defaults.
+	SyncCheck SyncCheckConfig
 }
 
 // reuseExistingOutput reports whether finalPath already holds a media file
@@ -510,6 +516,18 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		}, nil
 	}
 
+	// Check stream timing against the source before transcoding: misaligned
+	// streams are dropped or re-timed, and the source extents are kept for
+	// verifying the output (see streamsync.go).
+	syncPlan, err := planStreamSync(ctx, filePath, probe.DurationSeconds, req.SyncCheck, retainedAudio, retainedSubtitleStreams(probe.SubtitleStreams, subtitleExclude))
+	if err != nil {
+		return TranscodeOutput{}, err
+	}
+
+	excludeIndices = append(excludeIndices, syncPlan.dropIndices()...)
+	subtitleExclude = append(subtitleExclude, syncPlan.dropIndices()...)
+	retainedAudio = syncPlan.keepAudio(retainedAudio)
+
 	// Build per-stream title map for retained audio streams. Language is only
 	// included when streams span multiple distinct languages; it adds no useful
 	// information when every track shares the same language (or all are "und").
@@ -603,8 +621,9 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		ToContainer(ffmpeg.ContainerMKV).
 		HardwareAccel(ffmpeg.HWAccelAuto).
 		ExcludeStreams(excludeIndices...).
-		WithDefaultAudioStream(firstEnglishIndex(audioBaseStreams)).
-		WithDefaultSubtitleStream(firstEnglishIndex(nonCommentary(probe.SubtitleStreams))).
+		WithDefaultAudioStream(firstEnglishIndex(syncPlan.keepStreams(audioBaseStreams))).
+		WithDefaultSubtitleStream(syncPlan.defaultSubtitle(firstEnglishIndex(nonCommentary(probe.SubtitleStreams)), probe.SubtitleStreams)).
+		WithStreamTimestampTransforms(syncPlan.transforms).
 		WithDownmix(downmixSrcIdx).
 		WithAudioStreamTitles(audioTitles).
 		WithSubtitleStreamTitles(subtitleTitles).
@@ -626,6 +645,15 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		}
 
 		return TranscodeOutput{}, fmt.Errorf("transcode: %w", err)
+	}
+
+	// Refuse to publish an output whose streams do not match the source.
+	if err := verifyTranscodedOutput(ctx, syncPlan, tempPath, transcoder.OutputStreamSources()); err != nil {
+		if removeErr := os.Remove(tempPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			return TranscodeOutput{}, errors.Join(err, fmt.Errorf("cleanup temp file: %w", removeErr))
+		}
+
+		return TranscodeOutput{}, err
 	}
 
 	if err := os.Rename(tempPath, finalPath); err != nil {
@@ -656,5 +684,6 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		ArtworkFetchSkipped:      artworkSkipped,
 		CropApplied:              cropParams != nil,
 		HardwareAccelerated:      transcoder.HardwareAccelerated(),
+		Sync:                     &syncPlan.report,
 	}, nil
 }
