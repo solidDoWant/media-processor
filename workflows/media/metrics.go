@@ -42,6 +42,7 @@ const (
 	metricMetricsErrors           = "media_workflow_metrics_errors"
 	metricAudioTrackCount         = "media_workflow_audio_track_count"
 	metricSubtitleTrackCount      = "media_workflow_subtitle_track_count"
+	metricCommentaryTracksRemoved = "media_workflow_commentary_tracks_removed"
 	metricSourceDurationSeconds   = "media_workflow_source_duration_seconds"
 	metricSourceFileSizeBytes     = "media_workflow_source_file_size_bytes"
 	metricDestFileSizeBytes       = "media_workflow_destination_file_size_bytes"

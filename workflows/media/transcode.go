@@ -185,8 +185,9 @@ type TranscodeRequest struct {
 	// signals liveness within HeartbeatTimeout). The activity wrapper supplies a
 	// callback that forwards to activity.RecordHeartbeat so a stalled worker is
 	// detected via the configured Temporal HeartbeatTimeout. Tests pass nil.
-	// Heartbeat is only invoked when ProgressLogInterval > 0, since the progress
-	// goroutine that drives it is gated on that interval.
+	// The heartbeat starts immediately at the top of RunTranscode, before any
+	// filesystem or library call, and is only used when ProgressLogInterval > 0.
+	// (The goroutine that drives it is gated on that interval.)
 	Heartbeat func(ffmpeg.Progress)
 	// Library is the arr library used to fetch poster artwork. When nil, no fetch
 	// is attempted and transcoding proceeds without an embedded attachment, and
@@ -245,6 +246,10 @@ func reuseExistingOutput(ctx context.Context, finalPath string, srcDurationSecon
 	return codec, info.Size(), true, nil
 }
 
+// artworkFetchTimeout bounds the optional cover-art lookup. A timeout is treated
+// like any other artwork failure and the transcode proceeds without cover art.
+const artworkFetchTimeout = 15 * time.Second
+
 // RunTranscode transcodes req.FilePath into req.OutputDir, writing to a temp file named
 // "._<stem>.mkv.tmp" and atomically renaming it to "<stem>.mkv" on success.
 // The output always carries a .mkv extension to match the forced MKV container.
@@ -266,194 +271,9 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 
 	transcodeStart := time.Now()
 
-	srcInfo, err := os.Stat(filePath)
-	if err != nil {
-		return TranscodeOutput{}, fmt.Errorf("stat source file: %w", err)
-	}
-
-	srcSize := srcInfo.Size()
-
-	videoCodec := SelectVideoCodec(probe.VideoCodec, probe.Format)
-
-	// Crop requires re-encoding: promote CodecCopy to CodecH265 so the crop
-	// filter can be applied.
-	if cropParams != nil && videoCodec == ffmpeg.CodecCopy {
-		videoCodec = ffmpeg.CodecH265
-	}
-
-	slog.DebugContext(ctx, "video codec selected",
-		slog.String("video_codec", codecName(videoCodec)),
-		slog.Bool("hardware_device_configured", hardwareDevicePath != ""),
-	)
-
-	audioExclude := nonEnglishAudioIndices(probe.AudioStreams)
-	excludeIndices := append(audioExclude, nonEnglishSubtitleIndices(probe.SubtitleStreams)...)
-
-	// Compute retained audio streams to decide whether a downmix is needed.
-	excludeSet := make(map[int]bool, len(audioExclude))
-	for _, idx := range audioExclude {
-		excludeSet[idx] = true
-	}
-
-	retainedAudio := make([]AudioStreamInfo, 0, len(probe.AudioStreams))
-	for _, s := range probe.AudioStreams {
-		if !excludeSet[s.Index] {
-			retainedAudio = append(retainedAudio, s)
-		}
-	}
-
-	// Extract base StreamInfo slice for generic functions (firstEnglishIndex).
-	audioBaseStreams := make([]StreamInfo, len(probe.AudioStreams))
-	for i, s := range probe.AudioStreams {
-		audioBaseStreams[i] = s.StreamInfo
-	}
-
-	// Compute the effective output directory. When watcherRoot is set, mirror the
-	// relative subdirectory of filePath under outputDir so that downloads placed in
-	// subdirectories (e.g. /downloads/my-show/ep.mkv) produce output under the
-	// equivalent subdirectory (e.g. /processed-output/my-show/ep.mkv).
-	effectiveOutputDir := outputDir
-
-	if watcherRoot != "" {
-		absWatcherRoot, absErr := filepath.Abs(watcherRoot)
-		if absErr != nil {
-			return TranscodeOutput{}, fmt.Errorf("compute absolute watcher root: %w", absErr)
-		}
-
-		absFileDir, absErr := filepath.Abs(filepath.Dir(filePath))
-		if absErr != nil {
-			return TranscodeOutput{}, fmt.Errorf("compute absolute file directory: %w", absErr)
-		}
-
-		relDir, relErr := filepath.Rel(absWatcherRoot, absFileDir)
-		if relErr != nil {
-			return TranscodeOutput{}, fmt.Errorf("compute relative output subdir: %w", relErr)
-		}
-
-		// Prevent directory traversal: reject any relDir that is absolute or escapes
-		// watcherRoot via ".." components (e.g. filePath outside watcherRoot).
-		if filepath.IsAbs(relDir) || relDir == ".." || strings.HasPrefix(relDir, ".."+string(os.PathSeparator)) {
-			return TranscodeOutput{}, fmt.Errorf(
-				"refusing to derive output subdir outside watcher root (filePath=%q, watcherRoot=%q, outputDir=%q, relDir=%q)",
-				filePath, watcherRoot, outputDir, relDir,
-			)
-		}
-
-		absOutputDir, absErr := filepath.Abs(outputDir)
-		if absErr != nil {
-			return TranscodeOutput{}, fmt.Errorf("compute absolute outputDir: %w", absErr)
-		}
-
-		candidateDir := filepath.Clean(filepath.Join(absOutputDir, relDir))
-
-		// Double-check: ensure the resulting directory is still within outputDir.
-		relToRoot, relErr := filepath.Rel(absOutputDir, candidateDir)
-		if relErr != nil {
-			return TranscodeOutput{}, fmt.Errorf("verify effective output subdir: %w", relErr)
-		}
-
-		if relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(os.PathSeparator)) || filepath.IsAbs(relToRoot) {
-			return TranscodeOutput{}, fmt.Errorf("refusing to write outside outputDir: %q", candidateDir)
-		}
-
-		effectiveOutputDir = candidateDir
-	}
-
-	if mkErr := os.MkdirAll(effectiveOutputDir, 0o755); mkErr != nil {
-		return TranscodeOutput{}, fmt.Errorf("create output dir: %w", mkErr)
-	}
-
-	inputBase := filepath.Base(filePath)
-	mkvBase := strings.TrimSuffix(inputBase, filepath.Ext(inputBase)) + ".mkv"
-	tempPath := filepath.Join(effectiveOutputDir, "._"+mkvBase+".tmp")
-	finalPath := filepath.Join(effectiveOutputDir, mkvBase)
-
-	// Skip transcoding if finalPath already holds a media file whose duration
-	// is within 1% of the source — assume it is the result of a previous
-	// successful run for this input and reuse it.
-	codec, dstSize, reuse, reuseErr := reuseExistingOutput(ctx, finalPath, probe.DurationSeconds)
-	if reuseErr != nil {
-		return TranscodeOutput{}, fmt.Errorf("probe existing output: %w", reuseErr)
-	}
-
-	if reuse {
-		slog.InfoContext(ctx, "reusing existing transcoded output",
-			slog.String("path", finalPath),
-			slog.Float64("source_duration_seconds", probe.DurationSeconds),
-		)
-
-		return TranscodeOutput{
-			DestCodec:                codec,
-			DestContainer:            "mkv",
-			DestFilePath:             finalPath,
-			SourceFileSizeBytes:      srcSize,
-			DestFileSizeBytes:        dstSize,
-			TranscodeDurationSeconds: 0,
-		}, nil
-	}
-
-	// Build per-stream title map for retained audio streams. Language is only
-	// included when streams span multiple distinct languages; it adds no useful
-	// information when every track shares the same language (or all are "und").
-	needsLang := disambiguateLang(retainedAudio)
-	audioTitles := make(map[int]string, len(retainedAudio))
-
-	for _, s := range retainedAudio {
-		var langName string
-		if needsLang {
-			langName = audioLangName(s.Language)
-		}
-
-		if s.ReportedChannelCount == 0 {
-			if langName != "" {
-				audioTitles[s.Index] = langName
-			}
-
-			continue
-		}
-
-		label := channelConfigLabel(s.ReportedChannelCount, s.HasLFE)
-		audioTitles[s.Index] = buildAudioStreamTitle(s.Title, langName, label)
-	}
-
-	// Build per-stream title map for retained subtitle streams.
-	subtitleExclude := nonEnglishSubtitleIndices(probe.SubtitleStreams)
-	subtitleExcludeSet := make(map[int]bool, len(subtitleExclude))
-
-	for _, idx := range subtitleExclude {
-		subtitleExcludeSet[idx] = true
-	}
-
-	subtitleTitles := make(map[int]string, len(probe.SubtitleStreams))
-	for _, s := range probe.SubtitleStreams {
-		if subtitleExcludeSet[s.Index] {
-			continue
-		}
-
-		title := buildSubtitleStreamTitle(s.Title, iso639Name(s.Language))
-		if title != "" {
-			subtitleTitles[s.Index] = title
-		}
-	}
-
-	// Resolve the language name for the downmix source stream so the downmix
-	// title can be prefixed with the human-readable language name.
-	downmixSrcIdx := downmixSourceIndex(retainedAudio)
-
-	var downmixLangName string
-
-	if downmixSrcIdx != nil {
-		for _, s := range retainedAudio {
-			if s.Index == *downmixSrcIdx {
-				if needsLang {
-					downmixLangName = audioLangName(s.Language)
-				}
-
-				break
-			}
-		}
-	}
-
+	// Start heartbeating before any filesystem or library call: stat, mkdir, the
+	// reuse probe and the artwork fetch can all block on slow storage, and the
+	// activity must keep signalling liveness through them.
 	var progressCh chan ffmpeg.Progress
 
 	var transcodeSucceeded bool
@@ -469,6 +289,12 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 			defer ticker.Stop()
 
 			var latest ffmpeg.Progress
+
+			// Signal liveness immediately; the calls that follow can block far
+			// longer than one ticker interval.
+			if heartbeat != nil {
+				heartbeat(latest)
+			}
 
 			hasUpdate := false
 			lastLogFrames := int64(0)
@@ -545,6 +371,206 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		}()
 	}
 
+	slog.DebugContext(ctx, "transcode: stat source file", slog.String("path", filePath))
+
+	srcInfo, err := os.Stat(filePath)
+	if err != nil {
+		return TranscodeOutput{}, fmt.Errorf("stat source file: %w", err)
+	}
+
+	srcSize := srcInfo.Size()
+
+	videoCodec := SelectVideoCodec(probe.VideoCodec, probe.Format)
+
+	// Crop requires re-encoding: promote CodecCopy to CodecH265 so the crop
+	// filter can be applied.
+	if cropParams != nil && videoCodec == ffmpeg.CodecCopy {
+		videoCodec = ffmpeg.CodecH265
+	}
+
+	slog.DebugContext(ctx, "video codec selected",
+		slog.String("video_codec", codecName(videoCodec)),
+		slog.Bool("hardware_device_configured", hardwareDevicePath != ""),
+	)
+
+	// Commentary streams are dropped before anything else so that only
+	// main-programme audio counts towards the downmix decision.
+	audioSel := selectAudio(probe.AudioStreams)
+	subtitleExclude := subtitleExcludeIndices(probe.SubtitleStreams)
+	excludeIndices := append(append([]int{}, audioSel.Exclude...), subtitleExclude...)
+	retainedAudio := audioSel.Retained
+
+	if audioSel.KeptOnlyCommentary {
+		slog.WarnContext(ctx, "every audio stream is a commentary track; keeping them to avoid producing a file with no audio",
+			slog.Int("audio_streams", len(probe.AudioStreams)),
+		)
+	}
+
+	if removed := audioSel.CommentaryRemoved + len(commentarySubtitleIndices(probe.SubtitleStreams)); removed > 0 {
+		slog.InfoContext(ctx, "removing commentary streams",
+			slog.Int("audio_removed", audioSel.CommentaryRemoved),
+			slog.Int("subtitle_removed", len(commentarySubtitleIndices(probe.SubtitleStreams))),
+		)
+	}
+
+	// Default-stream selection ignores commentary, unless that is all there is.
+	audioBaseStreams := make([]StreamInfo, 0, len(probe.AudioStreams))
+
+	for _, s := range probe.AudioStreams {
+		if audioSel.KeptOnlyCommentary || !s.IsCommentaryTrack() {
+			audioBaseStreams = append(audioBaseStreams, s.StreamInfo)
+		}
+	}
+
+	// Compute the effective output directory. When watcherRoot is set, mirror the
+	// relative subdirectory of filePath under outputDir so that downloads placed in
+	// subdirectories (e.g. /downloads/my-show/ep.mkv) produce output under the
+	// equivalent subdirectory (e.g. /processed-output/my-show/ep.mkv).
+	effectiveOutputDir := outputDir
+
+	if watcherRoot != "" {
+		absWatcherRoot, absErr := filepath.Abs(watcherRoot)
+		if absErr != nil {
+			return TranscodeOutput{}, fmt.Errorf("compute absolute watcher root: %w", absErr)
+		}
+
+		absFileDir, absErr := filepath.Abs(filepath.Dir(filePath))
+		if absErr != nil {
+			return TranscodeOutput{}, fmt.Errorf("compute absolute file directory: %w", absErr)
+		}
+
+		relDir, relErr := filepath.Rel(absWatcherRoot, absFileDir)
+		if relErr != nil {
+			return TranscodeOutput{}, fmt.Errorf("compute relative output subdir: %w", relErr)
+		}
+
+		// Prevent directory traversal: reject any relDir that is absolute or escapes
+		// watcherRoot via ".." components (e.g. filePath outside watcherRoot).
+		if filepath.IsAbs(relDir) || relDir == ".." || strings.HasPrefix(relDir, ".."+string(os.PathSeparator)) {
+			return TranscodeOutput{}, fmt.Errorf(
+				"refusing to derive output subdir outside watcher root (filePath=%q, watcherRoot=%q, outputDir=%q, relDir=%q)",
+				filePath, watcherRoot, outputDir, relDir,
+			)
+		}
+
+		absOutputDir, absErr := filepath.Abs(outputDir)
+		if absErr != nil {
+			return TranscodeOutput{}, fmt.Errorf("compute absolute outputDir: %w", absErr)
+		}
+
+		candidateDir := filepath.Clean(filepath.Join(absOutputDir, relDir))
+
+		// Double-check: ensure the resulting directory is still within outputDir.
+		relToRoot, relErr := filepath.Rel(absOutputDir, candidateDir)
+		if relErr != nil {
+			return TranscodeOutput{}, fmt.Errorf("verify effective output subdir: %w", relErr)
+		}
+
+		if relToRoot == ".." || strings.HasPrefix(relToRoot, ".."+string(os.PathSeparator)) || filepath.IsAbs(relToRoot) {
+			return TranscodeOutput{}, fmt.Errorf("refusing to write outside outputDir: %q", candidateDir)
+		}
+
+		effectiveOutputDir = candidateDir
+	}
+
+	slog.DebugContext(ctx, "transcode: create output dir", slog.String("path", effectiveOutputDir))
+
+	if mkErr := os.MkdirAll(effectiveOutputDir, 0o755); mkErr != nil {
+		return TranscodeOutput{}, fmt.Errorf("create output dir: %w", mkErr)
+	}
+
+	inputBase := filepath.Base(filePath)
+	mkvBase := strings.TrimSuffix(inputBase, filepath.Ext(inputBase)) + ".mkv"
+	tempPath := filepath.Join(effectiveOutputDir, "._"+mkvBase+".tmp")
+	finalPath := filepath.Join(effectiveOutputDir, mkvBase)
+
+	// Skip transcoding if finalPath already holds a media file whose duration
+	// is within 1% of the source — assume it is the result of a previous
+	// successful run for this input and reuse it.
+	slog.DebugContext(ctx, "transcode: check for reusable existing output", slog.String("path", finalPath))
+
+	codec, dstSize, reuse, reuseErr := reuseExistingOutput(ctx, finalPath, probe.DurationSeconds)
+	if reuseErr != nil {
+		return TranscodeOutput{}, fmt.Errorf("probe existing output: %w", reuseErr)
+	}
+
+	if reuse {
+		slog.InfoContext(ctx, "reusing existing transcoded output",
+			slog.String("path", finalPath),
+			slog.Float64("source_duration_seconds", probe.DurationSeconds),
+		)
+
+		return TranscodeOutput{
+			DestCodec:                codec,
+			DestContainer:            "mkv",
+			DestFilePath:             finalPath,
+			SourceFileSizeBytes:      srcSize,
+			DestFileSizeBytes:        dstSize,
+			TranscodeDurationSeconds: 0,
+		}, nil
+	}
+
+	// Build per-stream title map for retained audio streams. Language is only
+	// included when streams span multiple distinct languages; it adds no useful
+	// information when every track shares the same language (or all are "und").
+	needsLang := disambiguateLang(retainedAudio)
+	audioTitles := make(map[int]string, len(retainedAudio))
+
+	for _, s := range retainedAudio {
+		var langName string
+		if needsLang {
+			langName = audioLangName(s.Language)
+		}
+
+		if s.ReportedChannelCount == 0 {
+			if langName != "" {
+				audioTitles[s.Index] = langName
+			}
+
+			continue
+		}
+
+		label := channelConfigLabel(s.ReportedChannelCount, s.HasLFE)
+		audioTitles[s.Index] = buildAudioStreamTitle(s.Title, langName, label)
+	}
+
+	// Build per-stream title map for retained subtitle streams.
+	subtitleExcludeSet := make(map[int]bool, len(subtitleExclude))
+
+	for _, idx := range subtitleExclude {
+		subtitleExcludeSet[idx] = true
+	}
+
+	subtitleTitles := make(map[int]string, len(probe.SubtitleStreams))
+	for _, s := range probe.SubtitleStreams {
+		if subtitleExcludeSet[s.Index] {
+			continue
+		}
+
+		title := buildSubtitleStreamTitle(s.Title, iso639Name(s.Language))
+		if title != "" {
+			subtitleTitles[s.Index] = title
+		}
+	}
+
+	// Resolve the language name for the downmix source stream so the downmix
+	// title can be prefixed with the human-readable language name.
+	downmixSrcIdx := downmixSourceIndex(retainedAudio)
+
+	var downmixLangName string
+
+	if downmixSrcIdx != nil {
+		for _, s := range retainedAudio {
+			if s.Index == *downmixSrcIdx {
+				if needsLang {
+					downmixLangName = audioLangName(s.Language)
+				}
+
+				break
+			}
+		}
+	}
+
 	var (
 		artworkSkipped bool
 		artBytes       []byte
@@ -554,7 +580,13 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 	if library != nil {
 		var artErr error
 
-		artBytes, artMime, artErr = library.GetPosterImage(ctx, filePath)
+		slog.DebugContext(ctx, "transcode: fetch artwork", slog.Duration("timeout", artworkFetchTimeout))
+
+		artCtx, cancelArt := context.WithTimeout(ctx, artworkFetchTimeout)
+		artBytes, artMime, artErr = library.GetPosterImage(artCtx, filePath)
+
+		cancelArt()
+
 		if artErr != nil || len(artBytes) == 0 {
 			if artErr != nil {
 				slog.WarnContext(ctx, "artwork fetch failed, proceeding without cover art", "error", artErr)
@@ -572,7 +604,7 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		HardwareAccel(ffmpeg.HWAccelAuto).
 		ExcludeStreams(excludeIndices...).
 		WithDefaultAudioStream(firstEnglishIndex(audioBaseStreams)).
-		WithDefaultSubtitleStream(firstEnglishIndex(probe.SubtitleStreams)).
+		WithDefaultSubtitleStream(firstEnglishIndex(nonCommentary(probe.SubtitleStreams))).
 		WithDownmix(downmixSrcIdx).
 		WithAudioStreamTitles(audioTitles).
 		WithSubtitleStreamTitles(subtitleTitles).

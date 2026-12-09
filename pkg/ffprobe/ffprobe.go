@@ -45,6 +45,9 @@ type StreamInfo struct {
 	CodecType     CodecType
 	BitsPerSecond int64
 	Tags          map[string]string
+	// IsCommentary is true when the stream disposition has the commentary flag
+	// (AV_DISPOSITION_COMMENT, Matroska FlagCommentary) set.
+	IsCommentary bool
 	// Video-only fields (zero for non-video streams).
 	WidthPixels     int
 	HeightPixels    int
@@ -137,6 +140,7 @@ func Probe(ctx context.Context, path string) (*MediaInfo, error) {
 			CodecType:     CodecType(codecParams.MediaType().String()),
 			BitsPerSecond: codecParams.BitRate(),
 			Tags:          dictionaryToMap(stream.Metadata()),
+			IsCommentary:  stream.DispositionFlags().Has(astiav.DispositionFlagComment),
 		}
 
 		switch codecParams.MediaType() {

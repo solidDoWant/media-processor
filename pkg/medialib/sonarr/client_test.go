@@ -1105,3 +1105,24 @@ func TestImportByFilePath_NotUpgradeRemovesQueueEntry(t *testing.T) {
 		})
 	}
 }
+
+func TestClient_HTTPTimeoutBoundsSlowServer(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+	}))
+
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	client := sonarr.New(sonarr.Config{URL: srv.URL, APIKey: "key", HTTPTimeout: 50 * time.Millisecond})
+
+	start := time.Now()
+	_, _, err := client.GetPosterImage(t.Context(), "/media/file.mkv")
+
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second, "slow server must not hold the call past the HTTP timeout")
+}

@@ -633,6 +633,11 @@ func (t *Transcoder) setupOutputContext(streams map[int]stream, downmix *audioSt
 		return nil, noopClose, errors.New("ffmpeg: nil output format context")
 	}
 
+	// Formats with AVFMT_TS_NONSTRICT (matroska) accept equal consecutive DTS;
+	// the per-stream DTS repair must allow them too, or sub-tick streams such as
+	// 48 kHz TrueHD get stretched. See monotonicDtsClamp.
+	nonStrictDts := outputFmt.OutputFormat().Flags().Has(astiav.IOFormatFlagTsNonstrict)
+
 	// Create output streams in input order.
 	for _, inStream := range inputFmt.Streams() {
 		s, ok := streams[inStream.Index()]
@@ -652,6 +657,7 @@ func (t *Transcoder) setupOutputContext(streams map[int]stream, downmix *audioSt
 		}
 
 		s.setOutputStream(outStream)
+		s.setNonStrictDts(nonStrictDts)
 
 		// Copy disposition from the input stream and apply any default-flag overrides.
 		outStream.SetDispositionFlags(t.outputDisposition(inStream))
@@ -753,6 +759,7 @@ func (t *Transcoder) setupOutputContext(streams map[int]stream, downmix *audioSt
 		}
 
 		downmix.setOutputStream(downmixOut)
+		downmix.setNonStrictDts(nonStrictDts)
 
 		if err := downmixOut.CodecParameters().FromCodecContext(downmix.encoderContext()); err != nil {
 			outputFmt.Free()

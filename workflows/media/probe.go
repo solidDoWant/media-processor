@@ -17,6 +17,9 @@ type StreamInfo struct {
 	Index    int    `json:"index"`
 	Language string `json:"language"`
 	Title    string `json:"title,omitempty"`
+	// IsCommentary is true when the container flags the stream as commentary.
+	// Additive and omitempty so histories recorded before it existed still decode.
+	IsCommentary bool `json:"is_commentary,omitempty"`
 }
 
 // AudioStreamInfo holds stream info for an audio stream, including channel count.
@@ -108,16 +111,17 @@ func RunProbe(ctx context.Context, filePath, watchRoot string, retainEmptyDirs, 
 			}
 
 			audioStreams = append(audioStreams, AudioStreamInfo{
-				StreamInfo:            StreamInfo{Index: s.Index, Language: s.Tags["language"], Title: s.Tags["title"]},
+				StreamInfo:            StreamInfo{Index: s.Index, Language: s.Tags["language"], Title: s.Tags["title"], IsCommentary: s.IsCommentary},
 				ReportedChannelCount:  reported,
 				EffectiveChannelCount: effective,
 				HasLFE:                s.HasLFE,
 			})
 		case ffprobe.CodecTypeSubtitle:
 			subtitleStreams = append(subtitleStreams, StreamInfo{
-				Index:    s.Index,
-				Language: s.Tags["language"],
-				Title:    s.Tags["title"],
+				Index:        s.Index,
+				Language:     s.Tags["language"],
+				Title:        s.Tags["title"],
+				IsCommentary: s.IsCommentary,
 			})
 		}
 	}

@@ -853,3 +853,24 @@ func TestImportByFilePath_NotUpgradeRemovesQueueEntry(t *testing.T) {
 	assert.Equal(t, "false", deletes[0].URL.Query().Get("removeFromClient"))
 	assert.NotEqual(t, "true", deletes[0].URL.Query().Get("blocklist"))
 }
+
+func TestClient_HTTPTimeoutBoundsSlowServer(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, _ *http.Request) {
+		select {
+		case <-release:
+		case <-time.After(10 * time.Second):
+		}
+	}))
+
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+
+	client := radarr.New(radarr.Config{URL: srv.URL, APIKey: "key", HTTPTimeout: 50 * time.Millisecond})
+
+	start := time.Now()
+	_, _, err := client.GetPosterImage(t.Context(), "/media/file.mkv")
+
+	require.Error(t, err)
+	assert.Less(t, time.Since(start), 5*time.Second, "slow server must not hold the call past the HTTP timeout")
+}

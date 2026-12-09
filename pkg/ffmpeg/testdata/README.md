@@ -200,3 +200,17 @@ The second input is the same file read with a 0.3 s input offset, which is what 
 - **License**: [Creative Commons Attribution 3.0 (CC BY 3.0)](https://creativecommons.org/licenses/by/3.0/)
 - **Copyright**: © 2008, Blender Foundation
 - **Attribution**: "Big Buck Bunny" by Blender Foundation (https://www.blender.org)
+
+## video_truehd.mkv
+
+A synthetic 2 s matroska file with a 160x120 H.264 video and a 48 kHz stereo TrueHD audio track (a 440 Hz sine). A 48 kHz TrueHD access unit is 40 samples (1/1200 s), which is shorter than matroska's 1 ms timestamp tick, so the demuxed packets carry millisecond-rounded timestamps and about one packet in six has the same DTS as the one before it. That is legal in matroska, which accepts equal consecutive DTS. Used to regression-test that the copy path's DTS repair leaves those equal values alone. Clamping them to strictly increasing DTS cascades into one packet per millisecond, which stretches the copied track to 1.2x the source duration.
+
+Generation command:
+
+```bash
+ffmpeg -y -f lavfi -i color=c=blue:s=160x120:rate=24:duration=2 \
+       -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 \
+       -c:v libx264 -preset ultrafast -crf 35 -pix_fmt yuv420p \
+       -c:a truehd -strict -2 -ac 2 \
+       pkg/ffmpeg/testdata/video_truehd.mkv
+```
