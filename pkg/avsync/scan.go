@@ -279,24 +279,35 @@ func openInput(ctx context.Context, path string) (*astiav.FormatContext, func(),
 		return nil, nil, nil, errors.New("avsync: failed to allocate format context")
 	}
 
+	// Since go-astiav v0.43.0 the interrupt flag lives in C memory owned by
+	// the IOInterrupter and FFmpeg's interrupt callback reads it, so the
+	// interrupter is freed only after inputFmt has been closed and freed and
+	// the watcher goroutine has exited.
 	interrupter := astiav.NewIOInterrupter()
 	inputFmt.SetIOInterrupter(interrupter)
 
 	watchDone := make(chan struct{})
+	watchExited := make(chan struct{})
 
 	go func() {
+		defer close(watchExited)
+
 		select {
 		case <-ctx.Done():
 			interrupter.Interrupt()
 		case <-watchDone:
 		}
-
-		interrupter.Free()
 	}()
 
-	if err := inputFmt.OpenInput(path, nil, nil); err != nil {
+	stopWatch := func() {
 		close(watchDone)
+		<-watchExited
+		interrupter.Free()
+	}
+
+	if err := inputFmt.OpenInput(path, nil, nil); err != nil {
 		inputFmt.Free()
+		stopWatch()
 
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
@@ -306,9 +317,9 @@ func openInput(ctx context.Context, path string) (*astiav.FormatContext, func(),
 	}
 
 	if err := inputFmt.FindStreamInfo(nil); err != nil {
-		close(watchDone)
 		inputFmt.CloseInput()
 		inputFmt.Free()
+		stopWatch()
 
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
@@ -320,7 +331,7 @@ func openInput(ctx context.Context, path string) (*astiav.FormatContext, func(),
 	closeInput := func() {
 		inputFmt.CloseInput()
 		inputFmt.Free()
-		close(watchDone)
+		stopWatch()
 	}
 
 	return inputFmt, closeInput, func() bool { return ctx.Err() != nil }, nil

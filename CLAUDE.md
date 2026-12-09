@@ -7,7 +7,7 @@
 
 ## Tech Stack
 - Go 1.26, Temporal (workflow orchestration; self-hosted Temporal server backed by PostgreSQL — the Go code does not connect to Postgres directly)
-- CGO + FFmpeg 8 shared libraries (media processing via `github.com/asticode/go-astiav`)
+- CGO + FFmpeg 9 shared libraries (media processing via `github.com/asticode/go-astiav`)
 - `golangci-lint` for static analysis
 - Nix (flake.nix) for reproducible dev environments
 

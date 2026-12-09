@@ -313,6 +313,8 @@ func (t *Transcoder) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Deferred calls run in reverse order: the input is closed and freed
+	// before cancelWatch frees the interrupter that it and readAllPackets use.
 	defer cancelWatch()
 	defer inputFmt.Free()
 	defer inputFmt.CloseInput()
@@ -393,29 +395,13 @@ func (t *Transcoder) openInputContext(ctx context.Context) (*astiav.FormatContex
 		return nil, nil, nil, errors.New("ffmpeg: failed to allocate input format context")
 	}
 
-	interrupter := astiav.NewIOInterrupter()
-	inputFmt.SetIOInterrupter(interrupter)
-
-	// Free() is called from the goroutine after it exits to avoid a race
-	// between Interrupt() and Free() if the context is cancelled concurrently.
-	watchDone := make(chan struct{})
-	cancelWatch := func() {
-		close(watchDone)
-	}
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			interrupter.Interrupt()
-		case <-watchDone:
-		}
-
-		interrupter.Free()
-	}()
+	// cancelWatch frees the interrupter, so every path below must close and
+	// free inputFmt before calling it.
+	interrupter, cancelWatch := armIOInterrupter(ctx, inputFmt)
 
 	if err := inputFmt.OpenInput(t.inputPath, nil, nil); err != nil {
-		cancelWatch()
 		inputFmt.Free()
+		cancelWatch()
 
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()
@@ -425,9 +411,9 @@ func (t *Transcoder) openInputContext(ctx context.Context) (*astiav.FormatContex
 	}
 
 	if err := inputFmt.FindStreamInfo(nil); err != nil {
-		cancelWatch()
 		inputFmt.CloseInput()
 		inputFmt.Free()
+		cancelWatch()
 
 		if ctx.Err() != nil {
 			return nil, nil, nil, ctx.Err()

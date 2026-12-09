@@ -8,7 +8,7 @@
     # in the public binary cache at this revision — no local compilation needed.
     # To upgrade: verify intel-gmmlib-22.10.0 works first, then run nix flake update.
     # Test command for QSV support: `ffmpeg -f lavfi -i testsrc -c:v h264_qsv -t 1 -f null -`
-    nixpkgs.url = "github:NixOS/nixpkgs/6214c690786d058d96962a791bf6d39c8c0276cf";
+    nixpkgs.url = "github:NixOS/nixpkgs/2d649e0e2ea406cff0f3e12cf6b4cfdb56c441ff";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
@@ -17,7 +17,7 @@
       let
         pkgs = nixpkgs.legacyPackages.${system};
 
-        libav-minimal = pkgs.ffmpeg-headless.overrideAttrs (old:
+        libav-minimal = pkgs.ffmpeg_9-headless.overrideAttrs (old:
           let
             # Packages whose corresponding FFmpeg feature flag is disabled below.
             # Filtering them out of buildInputs prevents the linker from pulling
@@ -122,8 +122,8 @@
             ));
         };
 
-        watcherVendorHash = "sha256-wC9NBpLYZa7SEJLnbsluYJHFBnzmwAZXXqNQN5FSVxM=";
-        workerVendorHash = "sha256-wC9NBpLYZa7SEJLnbsluYJHFBnzmwAZXXqNQN5FSVxM=";
+        watcherVendorHash = "sha256-K/xDkOWYzH3qFanz2S0MD+MI42/OodT9iB6Iwz3YCtM=";
+        workerVendorHash = "sha256-K/xDkOWYzH3qFanz2S0MD+MI42/OodT9iB6Iwz3YCtM=";
 
         watcher-bin = pkgs.buildGoModule {
           name = "watcher";
@@ -198,7 +198,7 @@
             pkgs.docker
             pkgs.docker-compose
             pkgs.pkg-config
-            pkgs.ffmpeg-full           # pre-built in cache with --enable-libvpl
+            pkgs.ffmpeg_9-full           # pre-built in cache with --enable-libvpl
             pkgs.intel-media-driver   # VA-API driver (iHD) for 8th-gen+ Intel iGPU
             pkgs.vpl-gpu-rt            # oneVPL GPU runtime (libmfx-gen); required by libvpl dispatcher
             pkgs.direnv
@@ -210,7 +210,7 @@
             ccusage
           ];
           buildInputs = [
-            pkgs.ffmpeg-full.dev
+            pkgs.ffmpeg_9-full.dev
           ];
           # Point libva at the Nix-built iHD driver so QSV can open an MFX session.
           # iHD supports Broadwell and later; swap LIBVA_DRIVER_NAME=i965 for older hardware.

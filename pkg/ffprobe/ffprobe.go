@@ -73,25 +73,34 @@ func Probe(ctx context.Context, path string) (*MediaInfo, error) {
 	if formatContext == nil {
 		return nil, errors.New("ffprobe: failed to allocate format context")
 	}
-	defer formatContext.Free()
 
 	// Set up IO interrupter so FFmpeg respects context cancellation.
-	// Free() is called from the goroutine after it exits to avoid a race
-	// between Interrupt() and Free().
+	// Since go-astiav v0.43.0 the interrupt flag lives in C memory owned by the
+	// IOInterrupter and is read by FFmpeg's callback and by Interrupted(), so
+	// the interrupter is freed only after the watcher goroutine has exited and
+	// the format context has been freed (CloseInput is deferred later, so it
+	// runs before this).
 	interrupter := astiav.NewIOInterrupter()
 	formatContext.SetIOInterrupter(interrupter)
 
 	watchDone := make(chan struct{})
-	defer close(watchDone)
+	watchExited := make(chan struct{})
+
+	defer func() {
+		formatContext.Free()
+		close(watchDone)
+		<-watchExited
+		interrupter.Free()
+	}()
 
 	go func() {
+		defer close(watchExited)
+
 		select {
 		case <-ctx.Done():
 			interrupter.Interrupt()
 		case <-watchDone:
 		}
-
-		interrupter.Free()
 	}()
 
 	// Open input file.

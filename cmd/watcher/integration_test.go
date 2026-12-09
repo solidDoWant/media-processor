@@ -120,9 +120,9 @@ func TestMultiWatcherDedup_OnlyOneWorkflowPerFile(t *testing.T) {
 		_ = c.TerminateWorkflow(context.Background(), wfID, "", "test cleanup")
 	})
 
-	desc, err := c.DescribeWorkflowExecution(t.Context(), wfID, "")
+	desc, err := c.DescribeWorkflow(t.Context(), wfID, "")
 	require.NoError(t, err)
-	assert.NotNil(t, desc.WorkflowExecutionInfo, "exactly one workflow execution should exist for the file")
+	assert.NotNil(t, desc.RawResponse.WorkflowExecutionInfo, "exactly one workflow execution should exist for the file")
 }
 
 // TestMediaWorkflow_MemoAttached verifies that a dispatched media workflow has a
@@ -156,10 +156,10 @@ func TestMediaWorkflow_MemoAttached(t *testing.T) {
 		_ = c.TerminateWorkflow(context.Background(), wfID, "", "test cleanup")
 	})
 
-	desc, err := c.DescribeWorkflowExecution(t.Context(), wfID, "")
+	desc, err := c.DescribeWorkflow(t.Context(), wfID, "")
 	require.NoError(t, err)
 
-	memo := desc.WorkflowExecutionInfo.GetMemo()
+	memo := desc.RawResponse.WorkflowExecutionInfo.GetMemo()
 	require.NotNil(t, memo, "Memo should be attached to the workflow execution")
 
 	expectedKeys := []string{"MediaFilePath", "MediaTitle", "MediaType", "MediaMappingName", "MediaWatchRoot"}

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:18
+    image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
     hostname: postgres
     environment:
       POSTGRES_USER: temporal
@@ -17,7 +17,7 @@ services:
       start_period: 30s
 
   temporal-setup:
-    image: temporalio/admin-tools:1.31.0
+    image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
     restart: "on-failure:6"
     environment:
       DB: postgres12
@@ -35,7 +35,7 @@ services:
         condition: service_healthy
 
   temporal:
-    image: temporalio/server:1.31.0
+    image: temporalio/server:1.32.2@sha256:7bf69188a6232fea14869b9cef3d94aa82a1601d99517f7e86c71f22da4e0670
     restart: on-failure
     environment:
       DB: postgres12
@@ -60,7 +60,7 @@ services:
       retries: 60
 
   temporal-create-namespace:
-    image: temporalio/admin-tools:1.31.0
+    image: temporalio/admin-tools:1.32.2@sha256:4a95866efba29d7e17ab012df5232795e8b0ad0f7d5f9d1ec4df321f7792a754
     restart: "on-failure:5"
     environment:
       TEMPORAL_ADDRESS: temporal:7233
@@ -218,7 +218,7 @@ services:
         condition: service_completed_successfully
 
   radarr:
-    image: ghcr.io/home-operations/radarr:6.1.2
+    image: ghcr.io/home-operations/radarr:6.4.4@sha256:1902ad2c08e9bac276ff9a1429af2eaa2f3c635a51f138f1b3eb734995171537
     # Run as the host user so volume-mounted directories are owned by the
     # current user and can be cleaned up without requiring elevated privileges.
     user: "${UID}:${GID}"
@@ -235,7 +235,7 @@ services:
       - "host.docker.internal:host-gateway"
 
   sonarr:
-    image: ghcr.io/home-operations/sonarr:4.0.17
+    image: ghcr.io/home-operations/sonarr:4.0.20@sha256:1f19eb5e0f421418c1a956bbe01310a0141423afe28bd9a4b1dcb8629ff2bce2
     # Run as the host user so volume-mounted directories are owned by the
     # current user and can be cleaned up without requiring elevated privileges.
     user: "${UID}:${GID}"

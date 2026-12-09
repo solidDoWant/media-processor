@@ -8,7 +8,7 @@
 | Workflow orchestration | [Temporal](https://temporal.io) (self-hosted) |
 | Database | PostgreSQL (used by the Temporal server; the application binaries do not connect to it directly) |
 | Directory scanning | `filepath.WalkDir` driven by an in-process `time.Ticker` on the configured `scanInterval` |
-| Media processing | `github.com/asticode/go-astiav` (FFmpeg 8 Cgo bindings) |
+| Media processing | `github.com/asticode/go-astiav` (FFmpeg 9 Cgo bindings) |
 | Static analysis | `golangci-lint` |
 | Dev environment | Nix (flake.nix) |
 
@@ -42,7 +42,7 @@ Wraps `libavcodec`, `libavformat`, and related libraries via `github.com/asticod
 
 - Exposes a builder API: `NewTranscode(in, out).ToVideoCodec(...).ToAudioCodec(...).ToContainer(...).HardwareAccel(...).Build().Run(ctx)`
 - Hardware encoder availability is determined in-process via `astiav.FindEncoderByName` — no subprocess probe
-- No external binary required; CGO must be enabled and FFmpeg 8 shared libraries must be present at runtime
+- No external binary required; CGO must be enabled and FFmpeg 9 shared libraries must be present at runtime
 
 ### `pkg/ffprobe`
 

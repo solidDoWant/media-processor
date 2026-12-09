@@ -140,7 +140,7 @@ helm: $(HELM_PACKAGE) ## Package (and optionally push) the Helm chart.
 
 ##@ Build
 
-# Note: CGO is required. FFmpeg 8 development headers must be available via pkg-config.
+# Note: CGO is required. FFmpeg 9 development headers must be available via pkg-config.
 # Run 'nix develop' to enter the dev shell with all required dependencies.
 
 $(BIN_DIR)/watcher: $(GO_SOURCE_FILES)
