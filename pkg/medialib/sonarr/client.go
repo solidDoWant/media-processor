@@ -34,6 +34,8 @@ type Config struct {
 	// CommandPollInterval overrides the default poll interval for waiting on
 	// command completion. Zero uses arrcommand.DefaultPollInterval.
 	CommandPollInterval time.Duration
+	// HTTPTimeout is the per-request HTTP timeout. Zero uses medialib.HTTPTimeout.
+	HTTPTimeout time.Duration
 }
 
 // Client is a Sonarr client implementing medialib.ArrLibrary.
@@ -44,7 +46,13 @@ type Client struct {
 
 // New creates a new Sonarr client.
 func New(cfg Config) *Client {
-	s := starr.New(cfg.APIKey, cfg.URL, 0)
+	timeout := cfg.HTTPTimeout
+	if timeout <= 0 {
+		timeout = medialib.HTTPTimeout
+	}
+
+	s := starr.New(cfg.APIKey, cfg.URL, timeout)
+
 	return &Client{cfg: cfg, sonarr: sonarrlib.New(s)}
 }
 

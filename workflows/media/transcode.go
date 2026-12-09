@@ -185,8 +185,9 @@ type TranscodeRequest struct {
 	// signals liveness within HeartbeatTimeout). The activity wrapper supplies a
 	// callback that forwards to activity.RecordHeartbeat so a stalled worker is
 	// detected via the configured Temporal HeartbeatTimeout. Tests pass nil.
-	// Heartbeat is only invoked when ProgressLogInterval > 0, since the progress
-	// goroutine that drives it is gated on that interval.
+	// The heartbeat starts immediately at the top of RunTranscode, before any
+	// filesystem or library call, and is only used when ProgressLogInterval > 0.
+	// (The goroutine that drives it is gated on that interval.)
 	Heartbeat func(ffmpeg.Progress)
 	// Library is the arr library used to fetch poster artwork. When nil, no fetch
 	// is attempted and transcoding proceeds without an embedded attachment, and
@@ -245,6 +246,10 @@ func reuseExistingOutput(ctx context.Context, finalPath string, srcDurationSecon
 	return codec, info.Size(), true, nil
 }
 
+// artworkFetchTimeout bounds the optional cover-art lookup. A timeout is treated
+// like any other artwork failure and the transcode proceeds without cover art.
+const artworkFetchTimeout = 15 * time.Second
+
 // RunTranscode transcodes req.FilePath into req.OutputDir, writing to a temp file named
 // "._<stem>.mkv.tmp" and atomically renaming it to "<stem>.mkv" on success.
 // The output always carries a .mkv extension to match the forced MKV container.
@@ -265,6 +270,108 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 	)
 
 	transcodeStart := time.Now()
+
+	// Start heartbeating before any filesystem or library call: stat, mkdir, the
+	// reuse probe and the artwork fetch can all block on slow storage, and the
+	// activity must keep signalling liveness through them.
+	var progressCh chan ffmpeg.Progress
+
+	var transcodeSucceeded bool
+
+	if progressLogInterval > 0 {
+		progressCh = make(chan ffmpeg.Progress, 64)
+
+		done := make(chan struct{})
+		defer close(done)
+
+		go func() {
+			ticker := time.NewTicker(progressLogInterval)
+			defer ticker.Stop()
+
+			var latest ffmpeg.Progress
+
+			// Signal liveness immediately; the calls that follow can block far
+			// longer than one ticker interval.
+			if heartbeat != nil {
+				heartbeat(latest)
+			}
+
+			hasUpdate := false
+			lastLogFrames := int64(0)
+
+			var lastLogTime time.Time
+
+			logProgress := func() {
+				now := time.Now()
+
+				var fps float64
+
+				if !lastLogTime.IsZero() {
+					interval := now.Sub(lastLogTime)
+
+					if interval > 0 {
+						fps = float64(latest.FramesProcessed-lastLogFrames) / interval.Seconds()
+					}
+				}
+
+				lastLogFrames = latest.FramesProcessed
+				lastLogTime = now
+
+				slog.InfoContext(ctx, "transcode progress",
+					slog.Float64("percent_complete", latest.PercentComplete),
+					slog.Duration("elapsed", time.Since(transcodeStart)),
+					slog.Int64("frames_processed", latest.FramesProcessed),
+					slog.Float64("fps", fps),
+				)
+			}
+
+			for {
+				select {
+				case p := <-progressCh:
+					if !hasUpdate {
+						lastLogTime = time.Now()
+					}
+
+					latest = p
+					hasUpdate = true
+
+					if heartbeat != nil {
+						heartbeat(p)
+					}
+				case <-ticker.C:
+					if hasUpdate {
+						logProgress()
+					}
+
+					// Heartbeat on every ticker tick even when no progress
+					// packet has arrived. The copy/remux path
+					// (SelectVideoCodec → CodecCopy) does not produce
+					// progress at all, so without this a healthy long-running
+					// copy would silently exceed HeartbeatTimeout. latest is
+					// either the most recent progress or the zero value
+					// before any tick has arrived; either is a valid
+					// liveness signal.
+					if heartbeat != nil {
+						heartbeat(latest)
+					}
+				case <-done:
+					if transcodeSucceeded {
+						latest.PercentComplete = 100
+
+						logProgress()
+
+						if heartbeat != nil {
+							heartbeat(latest)
+						}
+					}
+
+					return
+				}
+			}
+		}()
+	}
+
+	slog.DebugContext(ctx, "transcode: stat source file", slog.String("path", filePath))
 
 	srcInfo, err := os.Stat(filePath)
 	if err != nil {
@@ -359,6 +466,8 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		effectiveOutputDir = candidateDir
 	}
 
+	slog.DebugContext(ctx, "transcode: create output dir", slog.String("path", effectiveOutputDir))
+
 	if mkErr := os.MkdirAll(effectiveOutputDir, 0o755); mkErr != nil {
 		return TranscodeOutput{}, fmt.Errorf("create output dir: %w", mkErr)
 	}
@@ -371,6 +480,8 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 	// Skip transcoding if finalPath already holds a media file whose duration
 	// is within 1% of the source — assume it is the result of a previous
 	// successful run for this input and reuse it.
+	slog.DebugContext(ctx, "transcode: check for reusable existing output", slog.String("path", finalPath))
+
 	codec, dstSize, reuse, reuseErr := reuseExistingOutput(ctx, finalPath, probe.DurationSeconds)
 	if reuseErr != nil {
 		return TranscodeOutput{}, fmt.Errorf("probe existing output: %w", reuseErr)
@@ -454,97 +565,6 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		}
 	}
 
-	var progressCh chan ffmpeg.Progress
-
-	var transcodeSucceeded bool
-
-	if progressLogInterval > 0 {
-		progressCh = make(chan ffmpeg.Progress, 64)
-
-		done := make(chan struct{})
-		defer close(done)
-
-		go func() {
-			ticker := time.NewTicker(progressLogInterval)
-			defer ticker.Stop()
-
-			var latest ffmpeg.Progress
-
-			hasUpdate := false
-			lastLogFrames := int64(0)
-
-			var lastLogTime time.Time
-
-			logProgress := func() {
-				now := time.Now()
-
-				var fps float64
-
-				if !lastLogTime.IsZero() {
-					interval := now.Sub(lastLogTime)
-
-					if interval > 0 {
-						fps = float64(latest.FramesProcessed-lastLogFrames) / interval.Seconds()
-					}
-				}
-
-				lastLogFrames = latest.FramesProcessed
-				lastLogTime = now
-
-				slog.InfoContext(ctx, "transcode progress",
-					slog.Float64("percent_complete", latest.PercentComplete),
-					slog.Duration("elapsed", time.Since(transcodeStart)),
-					slog.Int64("frames_processed", latest.FramesProcessed),
-					slog.Float64("fps", fps),
-				)
-			}
-
-			for {
-				select {
-				case p := <-progressCh:
-					if !hasUpdate {
-						lastLogTime = time.Now()
-					}
-
-					latest = p
-					hasUpdate = true
-
-					if heartbeat != nil {
-						heartbeat(p)
-					}
-				case <-ticker.C:
-					if hasUpdate {
-						logProgress()
-					}
-
-					// Heartbeat on every ticker tick even when no progress
-					// packet has arrived. The copy/remux path
-					// (SelectVideoCodec → CodecCopy) does not produce
-					// progress at all, so without this a healthy long-running
-					// copy would silently exceed HeartbeatTimeout. latest is
-					// either the most recent progress or the zero value
-					// before any tick has arrived; either is a valid
-					// liveness signal.
-					if heartbeat != nil {
-						heartbeat(latest)
-					}
-				case <-done:
-					if transcodeSucceeded {
-						latest.PercentComplete = 100
-
-						logProgress()
-
-						if heartbeat != nil {
-							heartbeat(latest)
-						}
-					}
-
-					return
-				}
-			}
-		}()
-	}
-
 	var (
 		artworkSkipped bool
 		artBytes       []byte
@@ -554,7 +574,13 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 	if library != nil {
 		var artErr error
 
-		artBytes, artMime, artErr = library.GetPosterImage(ctx, filePath)
+		slog.DebugContext(ctx, "transcode: fetch artwork", slog.Duration("timeout", artworkFetchTimeout))
+
+		artCtx, cancelArt := context.WithTimeout(ctx, artworkFetchTimeout)
+		artBytes, artMime, artErr = library.GetPosterImage(artCtx, filePath)
+
+		cancelArt()
+
 		if artErr != nil || len(artBytes) == 0 {
 			if artErr != nil {
 				slog.WarnContext(ctx, "artwork fetch failed, proceeding without cover art", "error", artErr)
