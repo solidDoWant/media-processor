@@ -4,6 +4,7 @@ package medialib
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/invopop/jsonschema"
 )
@@ -178,3 +179,7 @@ type ArrLibrary interface {
 	// is unreachable or returned an unexpected failure.
 	GetPosterImage(ctx context.Context, path string) (imageBytes []byte, mimeType string, err error)
 }
+
+// HTTPTimeout is the per-request HTTP timeout applied to the Sonarr and Radarr
+// clients so a slow or hung arr instance cannot block a caller indefinitely.
+const HTTPTimeout = 30 * time.Second
