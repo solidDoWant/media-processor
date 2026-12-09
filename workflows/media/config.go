@@ -191,6 +191,9 @@ type MediaWorkflowConfig struct {
 	// NotifyMaximumAttempts is the RetryPolicy MaximumAttempts for the Notify
 	// activity. When zero, NewActivities applies DefaultNotifyMaximumAttempts.
 	NotifyMaximumAttempts int32
+	// SyncCheck configures the stream timing checks run around the transcode
+	// (see streamsync.go). Zero-valued fields take their defaults.
+	SyncCheck SyncCheckConfig
 }
 
 // MediaInput is an alias for the shared input type so existing callers within

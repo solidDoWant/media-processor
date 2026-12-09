@@ -275,10 +275,13 @@ func (a *Activities) Transcode(ctx context.Context, input MediaInput, probe Prob
 		ProgressLogInterval: a.cfg.ProgressLogInterval,
 		Heartbeat:           heartbeat,
 		Library:             library,
+		SyncCheck:           a.cfg.SyncCheck,
 	})
 	logStepResult(ctx, "transcode", input.FilePath, start, err)
 
 	if err != nil {
+		emitOutputCheckFailure(ctx, input, err)
+
 		return out, err
 	}
 
@@ -288,6 +291,7 @@ func (a *Activities) Transcode(ctx context.Context, input MediaInput, probe Prob
 	}
 
 	emitTranscodeMetrics(ctx, input, probe, out, hcTags)
+	emitSyncMetrics(ctx, input, out.Sync)
 
 	return out, nil
 }
