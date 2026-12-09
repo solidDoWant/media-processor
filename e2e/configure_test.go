@@ -160,7 +160,7 @@ func configureRadarr(ctx context.Context, qbtPort int) (int, error) {
 
 // configureSonarr adds the root folder, download client, and Colonel Bleep (TVDB 254376).
 // Colonel Bleep (1957) is in the public domain (copyright lapsed without renewal in 1985)
-// and has 6-minute episodes — short enough that the BBB fixture (9:56) passes Sonarr's
+// and has 6-minute episodes — short enough that the trimmed BBB fixture (8:00) passes Sonarr's
 // EpisodeFileIsNotSampleSpecification (50% of episode runtime = 3 min).
 // Returns the Sonarr series ID.
 func configureSonarr(ctx context.Context, qbtPort int) (int, error) {

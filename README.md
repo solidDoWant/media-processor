@@ -114,5 +114,5 @@ make fmt         # go fmt
 make lint        # golangci-lint
 make test        # unit tests
 make test-integration   # starts a local Temporal server (Postgres-backed) via `make temporal-up` and runs integration tests against it
-make test-e2e    # end-to-end tests (requires Docker; first run downloads ~700 MB fixture)
+make test-e2e    # end-to-end tests (requires Docker; first run downloads ~280 MB fixture)
 ```

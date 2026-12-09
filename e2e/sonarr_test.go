@@ -20,7 +20,7 @@ import (
 // been deleted, and the output file has the expected media properties.
 //
 // Colonel Bleep (1957) is a public-domain animated series (copyright lapsed
-// without renewal in 1985) with 6-minute episodes. The BBB fixture at ~9:56
+// without renewal in 1985) with 6-minute episodes. The trimmed BBB fixture (8:00)
 // exceeds Sonarr's 50%-of-episode-runtime sample check (threshold: 3 min).
 func TestSonarrHappyPath(t *testing.T) {
 	// Run alongside the radarr happy path so the transcode worker pool sees
