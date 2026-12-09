@@ -286,26 +286,33 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		slog.Bool("hardware_device_configured", hardwareDevicePath != ""),
 	)
 
-	audioExclude := nonEnglishAudioIndices(probe.AudioStreams)
-	excludeIndices := append(audioExclude, nonEnglishSubtitleIndices(probe.SubtitleStreams)...)
+	// Commentary streams are dropped before anything else so that only
+	// main-programme audio counts towards the downmix decision.
+	audioSel := selectAudio(probe.AudioStreams)
+	subtitleExclude := subtitleExcludeIndices(probe.SubtitleStreams)
+	excludeIndices := append(append([]int{}, audioSel.Exclude...), subtitleExclude...)
+	retainedAudio := audioSel.Retained
 
-	// Compute retained audio streams to decide whether a downmix is needed.
-	excludeSet := make(map[int]bool, len(audioExclude))
-	for _, idx := range audioExclude {
-		excludeSet[idx] = true
+	if audioSel.KeptOnlyCommentary {
+		slog.WarnContext(ctx, "every audio stream is a commentary track; keeping them to avoid producing a file with no audio",
+			slog.Int("audio_streams", len(probe.AudioStreams)),
+		)
 	}
 
-	retainedAudio := make([]AudioStreamInfo, 0, len(probe.AudioStreams))
+	if removed := audioSel.CommentaryRemoved + len(commentarySubtitleIndices(probe.SubtitleStreams)); removed > 0 {
+		slog.InfoContext(ctx, "removing commentary streams",
+			slog.Int("audio_removed", audioSel.CommentaryRemoved),
+			slog.Int("subtitle_removed", len(commentarySubtitleIndices(probe.SubtitleStreams))),
+		)
+	}
+
+	// Default-stream selection ignores commentary, unless that is all there is.
+	audioBaseStreams := make([]StreamInfo, 0, len(probe.AudioStreams))
+
 	for _, s := range probe.AudioStreams {
-		if !excludeSet[s.Index] {
-			retainedAudio = append(retainedAudio, s)
+		if audioSel.KeptOnlyCommentary || !s.IsCommentaryTrack() {
+			audioBaseStreams = append(audioBaseStreams, s.StreamInfo)
 		}
-	}
-
-	// Extract base StreamInfo slice for generic functions (firstEnglishIndex).
-	audioBaseStreams := make([]StreamInfo, len(probe.AudioStreams))
-	for i, s := range probe.AudioStreams {
-		audioBaseStreams[i] = s.StreamInfo
 	}
 
 	// Compute the effective output directory. When watcherRoot is set, mirror the
@@ -417,7 +424,6 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 	}
 
 	// Build per-stream title map for retained subtitle streams.
-	subtitleExclude := nonEnglishSubtitleIndices(probe.SubtitleStreams)
 	subtitleExcludeSet := make(map[int]bool, len(subtitleExclude))
 
 	for _, idx := range subtitleExclude {
@@ -572,7 +578,7 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		HardwareAccel(ffmpeg.HWAccelAuto).
 		ExcludeStreams(excludeIndices...).
 		WithDefaultAudioStream(firstEnglishIndex(audioBaseStreams)).
-		WithDefaultSubtitleStream(firstEnglishIndex(probe.SubtitleStreams)).
+		WithDefaultSubtitleStream(firstEnglishIndex(nonCommentary(probe.SubtitleStreams))).
 		WithDownmix(downmixSrcIdx).
 		WithAudioStreamTitles(audioTitles).
 		WithSubtitleStreamTitles(subtitleTitles).

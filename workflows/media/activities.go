@@ -202,6 +202,7 @@ func emitProbeMetrics(ctx context.Context, input MediaInput, probe ProbeOutput) 
 	tagged := handler.WithTags(tags)
 	tagged.Gauge(metricAudioTrackCount).Update(float64(len(probe.AudioStreams)))
 	tagged.Gauge(metricSubtitleTrackCount).Update(float64(len(probe.SubtitleStreams)))
+	tagged.Gauge(metricCommentaryTracksRemoved).Update(float64(commentaryRemovedCount(probe)))
 
 	scopedHistograms(handler, tags).
 		Histogram(metricSourceDurationSeconds, durationBuckets).
