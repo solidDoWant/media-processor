@@ -3,8 +3,9 @@
 package e2e_test
 
 import (
-	"archive/zip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,29 +26,45 @@ func ensureBBBFixture(ctx context.Context) (string, error) {
 	mp4Path := filepath.Join(cacheDir, bbbMP4Name)
 
 	if _, err := os.Stat(mp4Path); err == nil {
-		log.Info("BBB fixture already cached", "path", mp4Path)
+		// Re-verify the cached copy so a fixture left over from an older
+		// source or a damaged cache is replaced rather than silently used.
+		verifyErr := verifyFile(mp4Path, bbbMP4Size, bbbMP4SHA256)
+		if verifyErr == nil {
+			log.Info("BBB fixture already cached", "path", mp4Path)
 
-		return mp4Path, nil
+			return mp4Path, nil
+		}
+
+		log.Info("cached BBB fixture is invalid; downloading again", "path", mp4Path, "error", verifyErr)
+
+		if err := os.Remove(mp4Path); err != nil {
+			return "", fmt.Errorf("remove invalid cached fixture: %w", err)
+		}
 	}
 
-	log.Info("downloading BBB fixture", "url", bbbZipURL)
+	log.Info("downloading BBB fixture", "url", bbbMP4URL)
 
-	zipPath := filepath.Join(cacheDir, bbbMP4Name+".zip")
+	// Download to a temporary file and rename only after verification so the
+	// cached file is always complete and correct.
+	tmpPath := mp4Path + ".tmp"
 
-	if err := downloadFile(ctx, bbbZipURL, zipPath); err != nil {
-		return "", fmt.Errorf("download BBB zip: %w", err)
+	if err := downloadFile(ctx, bbbMP4URL, tmpPath); err != nil {
+		_ = os.Remove(tmpPath)
+
+		return "", fmt.Errorf("download BBB mp4: %w", err)
 	}
 
-	log.Info("extracting BBB mp4 from zip")
+	if err := verifyFile(tmpPath, bbbMP4Size, bbbMP4SHA256); err != nil {
+		_ = os.Remove(tmpPath)
 
-	if err := extractFromZip(zipPath, bbbMP4Name, mp4Path); err != nil {
-		_ = os.Remove(zipPath)
-
-		return "", fmt.Errorf("extract BBB mp4: %w", err)
+		return "", fmt.Errorf("verify BBB mp4: %w", err)
 	}
 
-	// Remove the zip; only the mp4 needs to be cached.
-	_ = os.Remove(zipPath)
+	if err := os.Rename(tmpPath, mp4Path); err != nil {
+		_ = os.Remove(tmpPath)
+
+		return "", fmt.Errorf("rename BBB mp4: %w", err)
+	}
 
 	log.Info("BBB fixture cached", "path", mp4Path)
 
@@ -76,61 +93,39 @@ func downloadFile(ctx context.Context, rawURL, dest string) error {
 		return err
 	}
 
-	defer func() { _ = f.Close() }()
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		_ = f.Close()
 
-	_, err = io.Copy(f, resp.Body)
+		return err
+	}
 
-	return err
+	return f.Close()
 }
 
-// extractFromZip extracts the first file named targetName (basename match) from
-// the zip at zipPath into destPath. It writes to a .tmp file first and renames
-// on success to ensure the cached file is always complete.
-func extractFromZip(zipPath, targetName, destPath string) error {
-	r, err := zip.OpenReader(zipPath)
+// verifyFile checks that the file at path has exactly wantSize bytes and the
+// hex-encoded SHA-256 digest wantSHA256.
+func verifyFile(path string, wantSize int64, wantSHA256 string) error {
+	f, err := os.Open(path)
 	if err != nil {
 		return err
 	}
 
-	defer func() { _ = r.Close() }()
+	defer func() { _ = f.Close() }()
 
-	for _, file := range r.File {
-		if filepath.Base(file.Name) != targetName {
-			continue
-		}
+	hash := sha256.New()
 
-		rc, err := file.Open()
-		if err != nil {
-			return fmt.Errorf("open zip entry %s: %w", file.Name, err)
-		}
-
-		tmpPath := destPath + ".tmp"
-
-		out, err := os.Create(tmpPath)
-		if err != nil {
-			_ = rc.Close()
-
-			return err
-		}
-
-		if _, err = io.Copy(out, rc); err != nil {
-			_ = rc.Close()
-			_ = out.Close()
-			_ = os.Remove(tmpPath)
-
-			return fmt.Errorf("copy entry: %w", err)
-		}
-
-		_ = rc.Close()
-
-		if err = out.Close(); err != nil {
-			_ = os.Remove(tmpPath)
-
-			return err
-		}
-
-		return os.Rename(tmpPath, destPath)
+	size, err := io.Copy(hash, f)
+	if err != nil {
+		return fmt.Errorf("hash %s: %w", path, err)
 	}
 
-	return fmt.Errorf("entry %q not found in zip", targetName)
+	if size != wantSize {
+		return fmt.Errorf("size mismatch for %s: got %d bytes, want %d", path, size, wantSize)
+	}
+
+	if got := hex.EncodeToString(hash.Sum(nil)); got != wantSHA256 {
+		return fmt.Errorf("SHA-256 mismatch for %s: got %s, want %s", path, got, wantSHA256)
+	}
+
+	return nil
 }

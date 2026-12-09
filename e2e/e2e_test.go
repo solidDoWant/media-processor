@@ -35,8 +35,13 @@ const (
 	radarrBase = "http://localhost:7878"
 	sonarrBase = "http://localhost:8989"
 
-	bbbZipURL  = "https://download.blender.org/demo/movies/BBB/bbb_sunflower_1080p_30fps_normal.mp4.zip"
-	bbbMP4Name = "bbb_sunflower_1080p_30fps_normal.mp4"
+	// The Big Buck Bunny fixture, published uncompressed on the official
+	// bbb3d mirror. The size and SHA-256 were computed from the downloaded
+	// file and are checked so a truncated or corrupted download is rejected.
+	bbbMP4URL    = "https://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_30fps_normal.mp4"
+	bbbMP4Name   = "bbb_sunflower_1080p_30fps_normal.mp4"
+	bbbMP4Size   = 276134947
+	bbbMP4SHA256 = "2c56cd32f709d1da3b93302381736b26ffb0da916b5bde950134b863a93ea5e7"
 
 	// Fixed host-side ports for the watcher and the three worker pools'
 	// Prometheus endpoints, bound by the compose services. The compose file

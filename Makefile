@@ -81,7 +81,7 @@ test-integration-gpu: temporal-up ## Run GPU-dependent integration tests (requir
 	go test -v -race -count=1 -tags=integration,gpu ./...
 
 .PHONY: test-e2e
-test-e2e: build-images ## Run end-to-end tests (requires Docker; downloads ~700 MB BBB fixture on first run).
+test-e2e: build-images ## Run end-to-end tests (requires Docker; downloads ~280 MB BBB fixture on first run).
 	go test -v -timeout 2h -tags=e2e -count=1 ./e2e/
 
 .PHONY: benchmark

@@ -55,7 +55,7 @@ media-processor/
 - Lint: `make lint` (or `make lint-fix` to auto-apply fixes)
 - Unit tests: `make test`
 - Integration tests: `make test-integration` (starts a local Temporal via `make temporal-up` and runs `-tags=integration`)
-- E2E tests: `make test-e2e` (requires Docker; first run downloads ~700 MB BBB fixture)
+- E2E tests: `make test-e2e` (requires Docker; first run downloads ~280 MB BBB fixture)
 - Benchmarks: `make benchmark`
 - Generate watcher JSON schema: `make generate-schema` (writes `schemas/watcher.schema.json`)
 - Update Go modules and refresh vendor hashes in flake.nix: `make update-dependencies`
