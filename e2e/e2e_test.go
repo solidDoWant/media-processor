@@ -38,10 +38,17 @@ const (
 	// The Big Buck Bunny fixture, published uncompressed on the official
 	// bbb3d mirror. The size and SHA-256 were computed from the downloaded
 	// file and are checked so a truncated or corrupted download is rejected.
-	bbbMP4URL    = "https://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_30fps_normal.mp4"
-	bbbMP4Name   = "bbb_sunflower_1080p_30fps_normal.mp4"
-	bbbMP4Size   = 276134947
-	bbbMP4SHA256 = "2c56cd32f709d1da3b93302381736b26ffb0da916b5bde950134b863a93ea5e7"
+	//
+	// The mirror's copy is damaged near its end: 3 pieces of the .torrent the
+	// mirror publishes alongside it do not match, and the h264 stream fails to
+	// decode from about 613s on. Only the intact first bbbTrimSeconds are
+	// cached and used. The happy-path tests need more than 300s of output
+	// and Sonarr's sample check needs more than 180s.
+	bbbMP4URL      = "https://distribution.bbb3d.renderfarming.net/video/mp4/bbb_sunflower_1080p_30fps_normal.mp4"
+	bbbMP4Name     = "bbb_sunflower_1080p_30fps_normal.mp4"
+	bbbMP4Size     = 276134947
+	bbbMP4SHA256   = "2c56cd32f709d1da3b93302381736b26ffb0da916b5bde950134b863a93ea5e7"
+	bbbTrimSeconds = 480.0
 
 	// Fixed host-side ports for the watcher and the three worker pools'
 	// Prometheus endpoints, bound by the compose services. The compose file
