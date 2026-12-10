@@ -122,8 +122,8 @@
             ));
         };
 
-        watcherVendorHash = "sha256-K/xDkOWYzH3qFanz2S0MD+MI42/OodT9iB6Iwz3YCtM=";
-        workerVendorHash = "sha256-K/xDkOWYzH3qFanz2S0MD+MI42/OodT9iB6Iwz3YCtM=";
+        watcherVendorHash = "sha256-HydIl6eO9AG+nn+6FpsHZ0hfgS2qzW0mLPjYlPSfZgk=";
+        workerVendorHash = "sha256-HydIl6eO9AG+nn+6FpsHZ0hfgS2qzW0mLPjYlPSfZgk=";
 
         watcher-bin = pkgs.buildGoModule {
           name = "watcher";
