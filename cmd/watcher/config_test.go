@@ -44,6 +44,7 @@ watches:
 `,
 			expected: Config{
 				ScanInterval: watcherconfig.DefaultScanInterval,
+				FailureRetry: defaultFailureRetry(),
 				Watches: []WatchEntry{
 					{Name: "movies", Input: watcherconfig.WatchEntryInput{Path: "/watch/movies"}, MediaType: medialib.MovieType, Output: watcherconfig.WatchEntryOutput{Path: "/out/movies"}},
 					{Name: "shows", Input: watcherconfig.WatchEntryInput{Path: "/watch/shows"}, MediaType: medialib.ShowType, Output: watcherconfig.WatchEntryOutput{Path: "/out/shows"}},
@@ -58,6 +59,7 @@ watches: []
 `,
 			expected: Config{
 				ScanInterval: watcherconfig.Interval(10 * time.Second),
+				FailureRetry: defaultFailureRetry(),
 				Watches:      []WatchEntry{},
 			},
 		},
@@ -66,7 +68,93 @@ watches: []
 			content: "watches: []",
 			expected: Config{
 				ScanInterval: watcherconfig.DefaultScanInterval,
+				FailureRetry: defaultFailureRetry(),
 				Watches:      []WatchEntry{},
+			},
+		},
+		{
+			name: "failureRetry block is parsed",
+			content: `
+failureRetry:
+  maxAttempts: 3
+  initialBackoff: 30s
+  maxBackoff: 10m
+watches: []
+`,
+			expected: Config{
+				ScanInterval: watcherconfig.DefaultScanInterval,
+				FailureRetry: watcherconfig.FailureRetry{
+					MaxAttempts:    3,
+					InitialBackoff: watcherconfig.Interval(30 * time.Second),
+					MaxBackoff:     watcherconfig.Interval(10 * time.Minute),
+				},
+				Watches: []WatchEntry{},
+			},
+		},
+		{
+			name: "partial failureRetry block keeps defaults for omitted fields",
+			content: `
+failureRetry:
+  maxAttempts: 2
+watches: []
+`,
+			expected: Config{
+				ScanInterval: watcherconfig.DefaultScanInterval,
+				FailureRetry: watcherconfig.FailureRetry{
+					MaxAttempts:    2,
+					InitialBackoff: watcherconfig.DefaultFailureRetryInitialBackoff,
+					MaxBackoff:     watcherconfig.DefaultFailureRetryMaxBackoff,
+				},
+				Watches: []WatchEntry{},
+			},
+		},
+		{
+			name: "failureRetry maxBackoff below initialBackoff is rejected",
+			content: `
+failureRetry:
+  initialBackoff: 10m
+  maxBackoff: 1m
+watches: []
+`,
+			errFunc: func(t require.TestingT, err error, msgAndArgs ...any) {
+				require.Error(t, err, msgAndArgs...)
+				assert.Contains(t, err.Error(), "MaxBackoff")
+			},
+		},
+		{
+			name: "negative failureRetry maxAttempts is rejected",
+			content: `
+failureRetry:
+  maxAttempts: -1
+watches: []
+`,
+			errFunc: func(t require.TestingT, err error, msgAndArgs ...any) {
+				require.Error(t, err, msgAndArgs...)
+				assert.Contains(t, err.Error(), "MaxAttempts")
+			},
+		},
+		{
+			name: "invalid failureRetry initialBackoff names the field",
+			content: `
+failureRetry:
+  initialBackoff: soon
+watches: []
+`,
+			errFunc: func(t require.TestingT, err error, msgAndArgs ...any) {
+				require.Error(t, err, msgAndArgs...)
+				assert.Contains(t, err.Error(), "failureRetry.initialBackoff")
+			},
+		},
+		{
+			name: "non-positive failureRetry maxBackoff names the field",
+			content: `
+failureRetry:
+  maxBackoff: 0s
+watches: []
+`,
+			errFunc: func(t require.TestingT, err error, msgAndArgs ...any) {
+				require.Error(t, err, msgAndArgs...)
+				assert.Contains(t, err.Error(), "failureRetry.maxBackoff")
 			},
 		},
 		{
@@ -161,6 +249,7 @@ watches:
 `,
 			expected: Config{
 				ScanInterval: watcherconfig.DefaultScanInterval,
+				FailureRetry: defaultFailureRetry(),
 				Watches: []WatchEntry{
 					{Name: "movies", Input: watcherconfig.WatchEntryInput{Path: "/watch/movies"}, MediaType: medialib.MovieType, Output: watcherconfig.WatchEntryOutput{Path: "/out/movies", RemotePath: "/remote/movies"}},
 				},
@@ -236,6 +325,7 @@ watches:
 `,
 			expected: Config{
 				ScanInterval: watcherconfig.DefaultScanInterval,
+				FailureRetry: defaultFailureRetry(),
 				Watches: []WatchEntry{
 					{Name: "movies", Input: watcherconfig.WatchEntryInput{Path: "/watch/movies"}, MediaType: medialib.MovieType, PreserveSource: true, Output: watcherconfig.WatchEntryOutput{Path: "/out/movies"}},
 				},

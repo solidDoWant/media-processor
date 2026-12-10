@@ -14,6 +14,10 @@
           "$ref": "#/$defs/Interval",
           "description": "ScanInterval controls how often the watcher walks each configured watch directory.\nSpecified as a Go duration string (e.g. \"5s\", \"1m30s\"). Defaults to 5 seconds when omitted."
         },
+        "failureRetry": {
+          "$ref": "#/$defs/FailureRetry",
+          "description": "FailureRetry controls backoff and quarantine for files whose workflows keep failing."
+        },
         "watches": {
           "items": {
             "$ref": "#/$defs/WatchEntry"
@@ -26,9 +30,29 @@
       "type": "object",
       "description": "Config is the top-level watcher configuration loaded from the YAML config file."
     },
+    "FailureRetry": {
+      "properties": {
+        "maxAttempts": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "MaxAttempts is the number of consecutive failed runs after which a file is quarantined.\nDefaults to 5 when omitted."
+        },
+        "initialBackoff": {
+          "$ref": "#/$defs/Interval",
+          "description": "InitialBackoff is the wait after the first failed run before the file is dispatched\nagain, as a Go duration string. Defaults to \"1m\" when omitted."
+        },
+        "maxBackoff": {
+          "$ref": "#/$defs/Interval",
+          "description": "MaxBackoff caps the doubling wait between failed runs, as a Go duration string. Must be\ngreater than or equal to initialBackoff. Defaults to \"1h\" when omitted."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "FailureRetry controls how the watcher re-dispatches a file whose previous workflow run failed, timed out, was terminated or was cancelled."
+    },
     "Interval": {
       "type": "string",
-      "description": "Go duration string (e.g. \"5s\", \"1m30s\") between directory scans. Defaults to \"5s\" when omitted."
+      "description": "Go duration string (e.g. \"5s\", \"1m30s\"). Must be positive."
     },
     "MediaType": {
       "type": "string",

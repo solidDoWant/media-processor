@@ -600,6 +600,9 @@ doesn't fall back to mounting them at /<identifier> on the watcher pod.
 {{- if .Values.config.watcher.scanInterval -}}
   {{- $_ := set $watcherConfigContent "scanInterval" .Values.config.watcher.scanInterval -}}
 {{- end -}}
+{{- if .Values.config.watcher.failureRetry -}}
+  {{- $_ := set $watcherConfigContent "failureRetry" .Values.config.watcher.failureRetry -}}
+{{- end -}}
 {{- $watcherConfigYaml := toYaml $watcherConfigContent -}}
 
 {{- $watcherConfigMount := dict "path" $configMountPath "readOnly" true -}}

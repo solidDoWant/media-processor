@@ -20,7 +20,7 @@ Scans configured filesystem paths on a fixed interval and starts a Temporal work
 
 Responsibilities:
 - Load and parse the watcher YAML config at startup
-- On each `scanInterval` tick, walk all configured watch directories and call `client.ExecuteWorkflow` per file found, using a deterministic workflow ID derived from the file path so concurrent duplicate dispatches are rejected by Temporal while an execution with that workflow ID is already in progress (the reuse policy is `ALLOW_DUPLICATE`, the conflict policy is `FAIL`; once a previous run has closed, a later tick is allowed to re-run)
+- On each `scanInterval` tick, walk all configured watch directories and call `client.ExecuteWorkflow` per file found, using a deterministic workflow ID derived from the file path so concurrent duplicate dispatches are rejected by Temporal while an execution with that workflow ID is already in progress (the reuse policy is `ALLOW_DUPLICATE`, the conflict policy is `FAIL`; once a previous run has closed, a later tick is allowed to re-run). Before dispatching, the watcher describes the latest run for the workflow ID: a file whose last run failed is retried with exponential backoff and quarantined after `failureRetry.maxAttempts` consecutive failures or a non-retryable failure, until its size or modification time changes (see `docs/configuration.md`)
 - Apply ignore patterns to skip files and directory subtrees
 - Reconnect and retry on transient failures
 

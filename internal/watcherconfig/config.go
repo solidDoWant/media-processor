@@ -14,6 +14,13 @@ import (
 // DefaultScanInterval is the duration between directory scans when none is specified in the config.
 const DefaultScanInterval = Interval(5 * time.Second)
 
+// Defaults for the failureRetry block, applied to any field left unset.
+const (
+	DefaultFailureRetryMaxAttempts    = 5
+	DefaultFailureRetryInitialBackoff = Interval(time.Minute)
+	DefaultFailureRetryMaxBackoff     = Interval(time.Hour)
+)
+
 // Interval is a Go duration parsed from a YAML scalar like "5s" or "1m30s". It exists because
 // yaml.v3 does not natively understand time.Duration values.
 type Interval time.Duration
@@ -28,28 +35,36 @@ func (i Interval) String() string { return time.Duration(i).String() }
 func (Interval) JSONSchema() *jsonschema.Schema {
 	return &jsonschema.Schema{
 		Type:        "string",
-		Description: "Go duration string (e.g. \"5s\", \"1m30s\") between directory scans. Defaults to \"5s\" when omitted.",
+		Description: "Go duration string (e.g. \"5s\", \"1m30s\"). Must be positive.",
 	}
 }
 
 // UnmarshalYAML parses a YAML scalar string as a Go duration. An explicit
 // non-positive duration is rejected so it cannot silently fall back to the
-// default in SetDefaults.
+// default in SetDefaults. Error messages name scanInterval because that is the
+// only top-level Interval field; nested blocks such as FailureRetry decode
+// their Interval fields through parseInterval with their own field names.
 func (i *Interval) UnmarshalYAML(value *yaml.Node) error {
+	return parseInterval(value, "scanInterval", i)
+}
+
+// parseInterval decodes value into dst as a positive Go duration, naming
+// field in any error so the operator can find the offending key.
+func parseInterval(value *yaml.Node, field string, dst *Interval) error {
 	if value.Kind != yaml.ScalarNode {
-		return fmt.Errorf("scanInterval must be a string, got YAML node kind %v", value.Kind)
+		return fmt.Errorf("%s must be a string, got YAML node kind %v", field, value.Kind)
 	}
 
 	d, err := time.ParseDuration(value.Value)
 	if err != nil {
-		return fmt.Errorf("invalid scanInterval %q: %w", value.Value, err)
+		return fmt.Errorf("invalid %s %q: %w", field, value.Value, err)
 	}
 
 	if d <= 0 {
-		return fmt.Errorf("scanInterval must be positive, got %q", value.Value)
+		return fmt.Errorf("%s must be positive, got %q", field, value.Value)
 	}
 
-	*i = Interval(d)
+	*dst = Interval(d)
 
 	return nil
 }
@@ -147,11 +162,95 @@ type WatchEntry struct {
 	Output WatchEntryOutput `yaml:"output"`
 }
 
+// FailureRetry controls how the watcher re-dispatches a file whose previous workflow run
+// failed, timed out, was terminated or was cancelled. Each consecutive failed run for an
+// unchanged file doubles the wait before the next dispatch, starting at InitialBackoff and
+// capped at MaxBackoff. After MaxAttempts consecutive failed runs, or after a run that failed
+// with a non-retryable error, the file is quarantined: it is not dispatched again until its
+// size or modification time changes.
+type FailureRetry struct {
+	// MaxAttempts is the number of consecutive failed runs after which a file is quarantined.
+	// Defaults to 5 when omitted.
+	MaxAttempts int `yaml:"maxAttempts,omitempty" validate:"omitempty,gt=0" jsonschema:"minimum=1"`
+	// InitialBackoff is the wait after the first failed run before the file is dispatched
+	// again, as a Go duration string. Defaults to "1m" when omitted.
+	InitialBackoff Interval `yaml:"initialBackoff,omitempty" validate:"omitempty,gt=0"`
+	// MaxBackoff caps the doubling wait between failed runs, as a Go duration string. Must be
+	// greater than or equal to initialBackoff. Defaults to "1h" when omitted.
+	MaxBackoff Interval `yaml:"maxBackoff,omitempty" validate:"omitempty,gt=0,gtefield=InitialBackoff"`
+}
+
+// UnmarshalYAML decodes the failureRetry block, parsing its durations with error messages
+// that name the failureRetry key rather than scanInterval.
+func (f *FailureRetry) UnmarshalYAML(value *yaml.Node) error {
+	var raw struct {
+		MaxAttempts    int       `yaml:"maxAttempts"`
+		InitialBackoff yaml.Node `yaml:"initialBackoff"`
+		MaxBackoff     yaml.Node `yaml:"maxBackoff"`
+	}
+
+	if err := value.Decode(&raw); err != nil {
+		return fmt.Errorf("invalid failureRetry: %w", err)
+	}
+
+	out := FailureRetry{MaxAttempts: raw.MaxAttempts}
+
+	if !raw.InitialBackoff.IsZero() {
+		if err := parseInterval(&raw.InitialBackoff, "failureRetry.initialBackoff", &out.InitialBackoff); err != nil {
+			return err
+		}
+	}
+
+	if !raw.MaxBackoff.IsZero() {
+		if err := parseInterval(&raw.MaxBackoff, "failureRetry.maxBackoff", &out.MaxBackoff); err != nil {
+			return err
+		}
+	}
+
+	*f = out
+
+	return nil
+}
+
+// SetDefaults fills every unset FailureRetry field with its package default.
+func (f *FailureRetry) SetDefaults() {
+	if f.MaxAttempts == 0 {
+		f.MaxAttempts = DefaultFailureRetryMaxAttempts
+	}
+
+	if f.InitialBackoff == 0 {
+		f.InitialBackoff = DefaultFailureRetryInitialBackoff
+	}
+
+	if f.MaxBackoff == 0 {
+		f.MaxBackoff = DefaultFailureRetryMaxBackoff
+	}
+}
+
+// Backoff returns the wait after the given 1-based count of consecutive failed runs:
+// InitialBackoff * 2^(failedRuns-1), capped at MaxBackoff.
+func (f FailureRetry) Backoff(failedRuns int) time.Duration {
+	backoff := f.InitialBackoff.Duration()
+	limit := f.MaxBackoff.Duration()
+
+	for range failedRuns - 1 {
+		if backoff > limit/2 {
+			return limit
+		}
+
+		backoff *= 2
+	}
+
+	return min(backoff, limit)
+}
+
 // Config is the top-level watcher configuration loaded from the YAML config file.
 type Config struct {
 	// ScanInterval controls how often the watcher walks each configured watch directory.
 	// Specified as a Go duration string (e.g. "5s", "1m30s"). Defaults to 5 seconds when omitted.
 	ScanInterval Interval `yaml:"scanInterval,omitempty" validate:"gt=0"`
+	// FailureRetry controls backoff and quarantine for files whose workflows keep failing.
+	FailureRetry FailureRetry `yaml:"failureRetry,omitempty"`
 	// Watches lists the directories to monitor and their associated media types.
 	Watches []WatchEntry `yaml:"watches,omitempty" validate:"dive"`
 }
@@ -162,4 +261,6 @@ func (cfg *Config) SetDefaults() {
 	if cfg.ScanInterval == 0 {
 		cfg.ScanInterval = DefaultScanInterval
 	}
+
+	cfg.FailureRetry.SetDefaults()
 }

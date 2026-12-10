@@ -93,7 +93,7 @@ func TestMultiWatcherDedup_OnlyOneWorkflowPerFile(t *testing.T) {
 
 	c := dialTestClient(t)
 
-	dispatch := newTemporalDispatch(c, taskQueue, false)
+	dispatch := newTemporalDispatch(c, taskQueue, false, defaultFailureRetry())
 
 	filePath := filepath.Join(t.TempDir(), "movie.mkv")
 	require.NoError(t, os.WriteFile(filePath, []byte{}, 0o600))
@@ -107,11 +107,11 @@ func TestMultiWatcherDedup_OnlyOneWorkflowPerFile(t *testing.T) {
 	}
 
 	require.NoError(t,
-		dispatch(t.Context(), input),
+		dispatch(t.Context(), input, sourceFileState{Size: 0, ModTime: time.Now()}),
 		"first dispatch should succeed",
 	)
 
-	err := dispatch(t.Context(), input)
+	err := dispatch(t.Context(), input, sourceFileState{Size: 0, ModTime: time.Now()})
 	require.ErrorIs(t, err, errWorkflowAlreadyStarted, "second dispatch should be deduplicated")
 
 	wfID := workflowID(input)
@@ -126,8 +126,9 @@ func TestMultiWatcherDedup_OnlyOneWorkflowPerFile(t *testing.T) {
 }
 
 // TestMediaWorkflow_MemoAttached verifies that a dispatched media workflow has a
-// Memo with all five expected fields (file path, title, media type, mapping name,
-// watch root) present and non-empty.
+// Memo with the five media fields (file path, title, media type, mapping name,
+// watch root) and the three failure-tracking fields (dispatch attempt, source size,
+// source modification time) present.
 func TestMediaWorkflow_MemoAttached(t *testing.T) {
 	if os.Getenv("TEMPORAL_ADDRESS") == "" {
 		t.Skip("TEMPORAL_ADDRESS not set; bring up a Temporal server first")
@@ -147,8 +148,8 @@ func TestMediaWorkflow_MemoAttached(t *testing.T) {
 		OutputPath:  "/out",
 	}
 
-	dispatch := newTemporalDispatch(c, taskQueue, false)
-	require.NoError(t, dispatch(t.Context(), input), "dispatch should succeed")
+	dispatch := newTemporalDispatch(c, taskQueue, false, defaultFailureRetry())
+	require.NoError(t, dispatch(t.Context(), input, sourceFileState{Size: 0, ModTime: time.Now()}), "dispatch should succeed")
 
 	wfID := workflowID(input)
 
@@ -162,7 +163,10 @@ func TestMediaWorkflow_MemoAttached(t *testing.T) {
 	memo := desc.RawResponse.WorkflowExecutionInfo.GetMemo()
 	require.NotNil(t, memo, "Memo should be attached to the workflow execution")
 
-	expectedKeys := []string{"MediaFilePath", "MediaTitle", "MediaType", "MediaMappingName", "MediaWatchRoot"}
+	expectedKeys := []string{
+		"MediaFilePath", "MediaTitle", "MediaType", "MediaMappingName", "MediaWatchRoot",
+		memoKeyDispatchAttempt, memoKeySourceSize, memoKeySourceModTime,
+	}
 	for _, key := range expectedKeys {
 		assert.Contains(t, memo.GetFields(), key, "Memo should contain key %q", key)
 	}
@@ -199,8 +203,8 @@ func TestMediaWorkflow_SearchAttributesQueryable(t *testing.T) {
 		OutputPath:  "/out",
 	}
 
-	dispatch := newTemporalDispatch(c, taskQueue, true)
-	require.NoError(t, dispatch(t.Context(), input), "dispatch with search attributes should succeed")
+	dispatch := newTemporalDispatch(c, taskQueue, true, defaultFailureRetry())
+	require.NoError(t, dispatch(t.Context(), input, sourceFileState{Size: 0, ModTime: time.Now()}), "dispatch with search attributes should succeed")
 
 	wfID := workflowID(input)
 

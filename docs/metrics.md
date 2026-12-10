@@ -108,6 +108,7 @@ Refer to the [Temporal Go SDK metrics reference](https://docs.temporal.io/refere
 | `watcher_files_discovered_total`            | counter   | —       | Files found during directory scans.                               |
 | `watcher_dispatches_total`                  | counter   | —       | Workflow dispatches successfully submitted to Temporal.           |
 | `watcher_dispatch_errors_total`             | counter   | —       | Workflow dispatch failures.                                       |
+| `watcher_dispatches_skipped_total`          | counter   | —       | Files not dispatched because their previous workflow run failed (carries a `reason` label). |
 
 ## Tags
 
@@ -159,7 +160,7 @@ Every metric the worker emits — including the application metrics above — ad
 
 ### Watcher tags
 
-All watcher metrics carry `mapping_name`. `watcher_files_discovered_total`, `watcher_dispatches_total`, and `watcher_dispatch_errors_total` additionally carry `media_type`. `watcher_scans_total` carries a `status` label (`success` or `error`).
+All watcher metrics carry `mapping_name`. `watcher_files_discovered_total`, `watcher_dispatches_total`, `watcher_dispatch_errors_total`, and `watcher_dispatches_skipped_total` additionally carry `media_type`. `watcher_scans_total` carries a `status` label (`success` or `error`). `watcher_dispatches_skipped_total` carries a `reason` label: `backoff` (the file is waiting out its retry backoff) or `quarantined` (the file's workflow kept failing or failed with a non-retryable error; it is not dispatched again until the file changes). See [Failed-file retries and quarantine](configuration.md#failed-file-retries-and-quarantine).
 
 ## High-cardinality labels
 

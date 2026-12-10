@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -20,6 +21,7 @@ import (
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 
+	"github.com/solidDoWant/media-processor/internal/watcherconfig"
 	mediatypes "github.com/solidDoWant/media-processor/workflows/media/types"
 )
 
@@ -29,8 +31,9 @@ import (
 // loop counts it as neither a dispatch nor a dispatch error.
 var errWorkflowAlreadyStarted = errors.New("workflow already started")
 
-// dispatchFunc submits a workflow run for the given media input.
-type dispatchFunc func(ctx context.Context, input mediatypes.MediaInput) error
+// dispatchFunc submits a workflow run for the given media input. source describes the
+// on-disk version of input.FilePath and is used to track consecutive failed runs.
+type dispatchFunc func(ctx context.Context, input mediatypes.MediaInput, source sourceFileState) error
 
 // scanInstruments holds all Prometheus collectors used during scan. Collectors
 // are registered once at startup and reused across every scan invocation.
@@ -41,6 +44,7 @@ type scanInstruments struct {
 	filesDiscoveredTotal *prometheus.CounterVec
 	dispatchesTotal      *prometheus.CounterVec
 	dispatchErrorsTotal  *prometheus.CounterVec
+	dispatchSkippedTotal *prometheus.CounterVec
 }
 
 // scan status label values used with watcher_scans_total.
@@ -104,6 +108,14 @@ func newScanInstruments(reg prometheus.Registerer) (*scanInstruments, error) {
 		return nil, fmt.Errorf("register watcher_dispatch_errors_total: %w", err)
 	}
 
+	dispatchSkippedTotal := prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "watcher_dispatches_skipped_total",
+		Help: "Total number of files not dispatched because their previous workflow run failed (reason is backoff or quarantined).",
+	}, []string{"mapping_name", "media_type", "reason"})
+	if err := reg.Register(dispatchSkippedTotal); err != nil {
+		return nil, fmt.Errorf("register watcher_dispatches_skipped_total: %w", err)
+	}
+
 	return &scanInstruments{
 		scansTotal:           scansTotal,
 		scanDuration:         scanDuration,
@@ -111,6 +123,7 @@ func newScanInstruments(reg prometheus.Registerer) (*scanInstruments, error) {
 		filesDiscoveredTotal: filesDiscoveredTotal,
 		dispatchesTotal:      dispatchesTotal,
 		dispatchErrorsTotal:  dispatchErrorsTotal,
+		dispatchSkippedTotal: dispatchSkippedTotal,
 	}, nil
 }
 
@@ -276,61 +289,229 @@ func isMissingSearchAttributeError(err error) bool {
 	return strings.Contains(strings.ToLower(invalidArg.Message), "search attribute")
 }
 
-// newTemporalDispatch returns a dispatchFunc that calls ExecuteWorkflow on the given
-// Temporal client with a deterministic WorkflowID, AllowDuplicate reuse policy, and
-// Fail conflict policy.
+// temporalDispatcher starts media workflows on Temporal and holds the in-memory state
+// used to avoid repeating work and log lines on every scan tick.
+type temporalDispatcher struct {
+	client                  workflowClient
+	taskQueue               string
+	searchAttributesEnabled bool
+	policy                  watcherconfig.FailureRetry
+	now                     func() time.Time
+
+	mu sync.Mutex
+	// failedRuns caches, per workflow ID, facts about the latest failed run that do not
+	// change once the run has closed. An entry is dropped when the file is dispatched
+	// again, so the map only holds files that are in backoff or quarantined.
+	failedRuns map[string]failedRunState
+}
+
+// failedRunState is what the dispatcher remembers about the latest failed run of a
+// workflow ID.
+type failedRunState struct {
+	runID            string
+	nonRetryable     bool
+	nonRetryableRead bool
+	quarantineLogged bool
+}
+
+// newTemporalDispatch returns a dispatchFunc that starts a media workflow on the given
+// Temporal client under a deterministic WorkflowID, unless the latest run for that ID
+// shows the file should not be dispatched yet.
 //
-// The reuse policy controls behaviour when the previous run for this WorkflowID has
-// already closed; AllowDuplicate is the right fit for the watcher's two re-run
-// scenarios:
-//   - A previously failed workflow can be retried on the next tick.
-//   - A previously completed workflow can run again when an operator removes both the
-//     source file and its sentinel and re-adds the file; AllowDuplicate lets Temporal
-//     start a fresh run under the same WorkflowID.
+// Before starting a run, the dispatcher describes the latest run of the WorkflowID and
+// applies decideDispatch:
+//   - No run yet, or the latest run completed: start a run (attempt 1). A completed run
+//     is re-run when an operator removes both the source file and its sentinel and re-adds
+//     the file.
+//   - The latest run is still running: skip, like the multi-watcher dedup case.
+//   - The latest run failed, timed out, was terminated or was cancelled: start a run
+//     again only after an exponential backoff (policy.InitialBackoff doubling per
+//     consecutive failed run, capped at policy.MaxBackoff). After policy.MaxAttempts
+//     consecutive failed runs, or a run that failed with a non-retryable application
+//     error, the file is quarantined and not dispatched again. A change to the source
+//     file's size or modification time resets the count and dispatches it right away.
 //
-// The conflict policy controls behaviour when a run for this WorkflowID is currently
-// in progress. Fail makes Temporal reject the duplicate, and
-// WorkflowExecutionErrorWhenAlreadyStarted opts the Go SDK out of its default
-// "swallow the error and attach to the existing run" behaviour so the rejection
-// propagates as serviceerror.WorkflowExecutionAlreadyStarted. Without both, every
-// duplicate dispatch from a peer watcher would silently be counted as a fresh
-// dispatch, over-counting dispatchesTotal under multi-watcher conditions. When the
-// conflict fires, the dispatch returns errWorkflowAlreadyStarted so the scan loop
-// can suppress both the dispatch and dispatch-error counters for that file.
-func newTemporalDispatch(c client.Client, taskQueue string, searchAttributesEnabled bool) dispatchFunc {
-	return func(ctx context.Context, input mediatypes.MediaInput) error {
-		options := client.StartWorkflowOptions{
-			ID:                                       workflowID(input),
-			TaskQueue:                                taskQueue,
-			WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
-			WorkflowIDConflictPolicy:                 enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
-			WorkflowExecutionErrorWhenAlreadyStarted: true,
-			Memo:                                     buildWorkflowMemo(input),
-		}
+// Each run's memo records DispatchAttempt, SourceSize and SourceModTime alongside the
+// fields from buildWorkflowMemo so the next scan can apply these rules.
+//
+// Runs are started with the AllowDuplicate reuse policy, so Temporal accepts a new run
+// under a WorkflowID whose previous run has closed, and the Fail conflict policy, so a
+// run that is still in progress is rejected. WorkflowExecutionErrorWhenAlreadyStarted
+// opts the Go SDK out of its default "swallow the error and attach to the existing run"
+// behaviour so the rejection propagates as serviceerror.WorkflowExecutionAlreadyStarted.
+// Without both, a peer watcher that starts the same file between the describe call and
+// the start call would be silently counted as a fresh dispatch, over-counting
+// dispatchesTotal. When the conflict fires, or the latest run is still running, the
+// dispatch returns errWorkflowAlreadyStarted so the scan loop suppresses both the
+// dispatch and dispatch-error counters for that file. Backoff and quarantine skips
+// return a *dispatchSkippedError.
+func newTemporalDispatch(c workflowClient, taskQueue string, searchAttributesEnabled bool, policy watcherconfig.FailureRetry) dispatchFunc {
+	return newTemporalDispatcher(c, taskQueue, searchAttributesEnabled, policy).dispatch
+}
 
-		if searchAttributesEnabled {
-			options.TypedSearchAttributes = buildSearchAttributes(input)
-		}
-
-		if _, err := c.ExecuteWorkflow(ctx, options, mediatypes.MediaWorkflowName, input); err != nil {
-			var alreadyStarted *serviceerror.WorkflowExecutionAlreadyStarted
-			if errors.As(err, &alreadyStarted) {
-				return errWorkflowAlreadyStarted
-			}
-
-			if isMissingSearchAttributeError(err) {
-				slog.ErrorContext(ctx, "dispatch failed: custom Temporal search attributes are not registered in the namespace; register them or set WATCHER_TEMPORAL_SEARCH_ATTRIBUTES_ENABLED=false to disable",
-					slog.String("required_attributes", "MediaFilePathSegments (KeywordList), MediaTitle (Text), MediaType (Keyword), MediaMappingName (Keyword)"),
-					slog.String("registration_command", "temporal operator search-attribute create --namespace <namespace> --name MediaFilePathSegments --type KeywordList --name MediaTitle --type Text --name MediaType --type Keyword --name MediaMappingName --type Keyword"),
-					slog.Any("err", err),
-				)
-			}
-
-			return err
-		}
-
-		return nil
+// newTemporalDispatcher builds a temporalDispatcher that reads the wall clock.
+func newTemporalDispatcher(c workflowClient, taskQueue string, searchAttributesEnabled bool, policy watcherconfig.FailureRetry) *temporalDispatcher {
+	return &temporalDispatcher{
+		client:                  c,
+		taskQueue:               taskQueue,
+		searchAttributesEnabled: searchAttributesEnabled,
+		policy:                  policy,
+		now:                     time.Now,
+		failedRuns:              make(map[string]failedRunState),
 	}
+}
+
+// dispatch implements dispatchFunc.
+func (d *temporalDispatcher) dispatch(ctx context.Context, input mediatypes.MediaInput, source sourceFileState) error {
+	id := workflowID(input)
+
+	prior, err := d.latestRun(ctx, id, source)
+	if err != nil {
+		return err
+	}
+
+	ok, attempt, reason := decideDispatch(prior, source, d.now(), d.policy)
+	if !ok {
+		return d.skip(ctx, id, input, prior, reason)
+	}
+
+	d.mu.Lock()
+	delete(d.failedRuns, id)
+	d.mu.Unlock()
+
+	memo := buildWorkflowMemo(input)
+	for key, value := range buildRetryMemo(source, attempt) {
+		memo[key] = value
+	}
+
+	options := client.StartWorkflowOptions{
+		ID:                                       id,
+		TaskQueue:                                d.taskQueue,
+		WorkflowIDReusePolicy:                    enums.WORKFLOW_ID_REUSE_POLICY_ALLOW_DUPLICATE,
+		WorkflowIDConflictPolicy:                 enums.WORKFLOW_ID_CONFLICT_POLICY_FAIL,
+		WorkflowExecutionErrorWhenAlreadyStarted: true,
+		Memo:                                     memo,
+	}
+
+	if d.searchAttributesEnabled {
+		options.TypedSearchAttributes = buildSearchAttributes(input)
+	}
+
+	if _, err := d.client.ExecuteWorkflow(ctx, options, mediatypes.MediaWorkflowName, input); err != nil {
+		var alreadyStarted *serviceerror.WorkflowExecutionAlreadyStarted
+		if errors.As(err, &alreadyStarted) {
+			return errWorkflowAlreadyStarted
+		}
+
+		if isMissingSearchAttributeError(err) {
+			slog.ErrorContext(ctx, "dispatch failed: custom Temporal search attributes are not registered in the namespace; register them or set WATCHER_TEMPORAL_SEARCH_ATTRIBUTES_ENABLED=false to disable",
+				slog.String("required_attributes", "MediaFilePathSegments (KeywordList), MediaTitle (Text), MediaType (Keyword), MediaMappingName (Keyword)"),
+				slog.String("registration_command", "temporal operator search-attribute create --namespace <namespace> --name MediaFilePathSegments --type KeywordList --name MediaTitle --type Text --name MediaType --type Keyword --name MediaMappingName --type Keyword"),
+				slog.Any("err", err),
+			)
+		}
+
+		return err
+	}
+
+	if attempt > 1 {
+		slog.InfoContext(ctx, "re-dispatched file after failed workflow run",
+			slog.String("file", input.FilePath), slog.String("workflow_id", id), slog.Int("attempt", attempt))
+	}
+
+	return nil
+}
+
+// latestRun describes the latest run of workflow ID id. It returns nil when no run
+// exists. For a failed run of an unchanged file it also reads whether the failure was
+// non-retryable, caching the answer per run.
+func (d *temporalDispatcher) latestRun(ctx context.Context, id string, source sourceFileState) (*priorRun, error) {
+	description, err := d.client.DescribeWorkflow(ctx, id, "")
+	if err != nil {
+		var notFound *serviceerror.NotFound
+		if errors.As(err, &notFound) {
+			return nil, nil
+		}
+
+		return nil, fmt.Errorf("describe latest run of workflow %q: %w", id, err)
+	}
+
+	prior := priorRunFromDescribe(description.RawResponse)
+	if prior.status != enums.WORKFLOW_EXECUTION_STATUS_FAILED || prior.sourceChanged(source) {
+		return prior, nil
+	}
+
+	d.mu.Lock()
+	state, cached := d.failedRuns[id]
+	d.mu.Unlock()
+
+	if cached && state.runID == prior.runID && state.nonRetryableRead {
+		prior.nonRetryable = state.nonRetryable
+
+		return prior, nil
+	}
+
+	nonRetryable, err := closedWithNonRetryableFailure(ctx, d.client, id, prior.runID)
+	if err != nil {
+		return nil, err
+	}
+
+	prior.nonRetryable = nonRetryable
+
+	d.mu.Lock()
+
+	state = d.failedRuns[id]
+	if state.runID != prior.runID {
+		state = failedRunState{runID: prior.runID}
+	}
+
+	state.nonRetryable = nonRetryable
+	state.nonRetryableRead = true
+	d.failedRuns[id] = state
+	d.mu.Unlock()
+
+	return prior, nil
+}
+
+// skip logs a skipped dispatch and returns the error the scan loop expects for reason.
+// A quarantine is logged at WARN once per failed run; backoff skips are logged at DEBUG.
+func (d *temporalDispatcher) skip(ctx context.Context, id string, input mediatypes.MediaInput, prior *priorRun, reason skipReason) error {
+	switch reason {
+	case skipReasonRunning:
+		return errWorkflowAlreadyStarted
+	case skipReasonBackoff:
+		slog.DebugContext(ctx, "file is in backoff after a failed workflow run",
+			slog.String("file", input.FilePath),
+			slog.String("workflow_id", id),
+			slog.Int("failed_runs", max(prior.attempt, 1)),
+			slog.Time("retry_after", prior.closeTime.Add(d.policy.Backoff(max(prior.attempt, 1)))),
+		)
+	case skipReasonQuarantined:
+		d.mu.Lock()
+
+		state := d.failedRuns[id]
+		if state.runID != prior.runID {
+			state = failedRunState{runID: prior.runID}
+		}
+
+		firstLog := !state.quarantineLogged
+		state.quarantineLogged = true
+		d.failedRuns[id] = state
+		d.mu.Unlock()
+
+		if firstLog {
+			slog.WarnContext(ctx, "file quarantined: its workflow keeps failing and will not be dispatched again until the file changes",
+				slog.String("file", input.FilePath),
+				slog.String("workflow_id", id),
+				slog.String("run_id", prior.runID),
+				slog.Int("failed_runs", max(prior.attempt, 1)),
+				slog.Bool("non_retryable", prior.nonRetryable),
+			)
+		}
+	case skipReasonNone:
+	}
+
+	return &dispatchSkippedError{reason: reason}
 }
 
 // runScanLoop walks every configured watch directory once on entry, then again on
@@ -472,6 +653,13 @@ func scan(ctx context.Context, cfg *Config, instruments *scanInstruments, dispat
 				return nil
 			}
 
+			info, infoErr := d.Info()
+			if infoErr != nil {
+				mappingErrs = append(mappingErrs, fmt.Errorf("stat %q: %w", path, infoErr))
+
+				return nil
+			}
+
 			instruments.filesDiscoveredTotal.WithLabelValues(w.Name, string(w.MediaType)).Inc()
 
 			filesDiscovered++
@@ -486,7 +674,9 @@ func scan(ctx context.Context, cfg *Config, instruments *scanInstruments, dispat
 				SkipCropDetection:      w.SkipCropDetection,
 				OutputPath:             absOutputPath,
 				OutputRemotePath:       outputRemotePath,
-			})
+			}, sourceFileState{Size: info.Size(), ModTime: info.ModTime()})
+
+			var skipped *dispatchSkippedError
 
 			switch {
 			case dispatchErr == nil:
@@ -498,6 +688,8 @@ func scan(ctx context.Context, cfg *Config, instruments *scanInstruments, dispat
 			case errors.Is(dispatchErr, errWorkflowAlreadyStarted):
 				slog.DebugContext(ctx, "workflow already running for file (multi-watcher dedup)",
 					slog.String("file", path), slog.String("watch", w.Name))
+			case errors.As(dispatchErr, &skipped):
+				instruments.dispatchSkippedTotal.WithLabelValues(w.Name, string(w.MediaType), string(skipped.reason)).Inc()
 			default:
 				mappingErrs = append(mappingErrs, fmt.Errorf("dispatch workflow for %q (media type %v): %w", path, w.MediaType, dispatchErr))
 

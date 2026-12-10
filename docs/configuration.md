@@ -20,6 +20,13 @@ Editors that support [yaml-language-server](https://github.com/redhat-developer/
 # Defaults to "5s" (every 5 seconds) when omitted.
 scanInterval: 5s
 
+# failureRetry controls how a file whose workflow keeps failing is retried.
+# Every field is optional; the values shown are the defaults.
+failureRetry:
+  maxAttempts: 5        # consecutive failed runs before the file is quarantined
+  initialBackoff: 1m    # wait after the first failed run
+  maxBackoff: 1h        # cap on the doubling wait
+
 watches:
   - name: movies
     input:
@@ -57,6 +64,9 @@ watches:
 | Field                              | Type     | Default | Description                                                                                                                                                                                                             |
 | ---------------------------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `scanInterval`                     | string   | `5s`    | Go duration string (e.g. `5s`, `1m30s`) controlling how often each watch directory is scanned. Defaults to `5s` when omitted.                                                                                           |
+| `failureRetry.maxAttempts`         | int      | `5`     | Number of consecutive failed runs of an unchanged file after which the file is quarantined. See [Failed-file retries and quarantine](#failed-file-retries-and-quarantine).                                              |
+| `failureRetry.initialBackoff`      | string   | `1m`    | Go duration string. Wait after the first failed run before the file is dispatched again; doubles with each further failed run.                                                                                          |
+| `failureRetry.maxBackoff`          | string   | `1h`    | Go duration string. Cap on the wait between failed runs. Must be greater than or equal to `failureRetry.initialBackoff`.                                                                                                 |
 | `watches[].name`                   | string   | —       | **Required.** Logical name for this watch entry; used as a label in metrics.                                                                                                                                            |
 | `watches[].input.path`             | string   | —       | **Required.** Path to the directory to watch. Relative paths are resolved against the watcher's working directory.                                                                                                      |
 | `watches[].mediaType`              | string   | —       | **Required.** `movie` or `show`. Determines which library service (Radarr or Sonarr) is notified.                                                                                                                       |
@@ -66,6 +76,19 @@ watches:
 | `watches[].preserveSource`         | bool     | `false` | When `true`, the source file is kept after successful transcoding.                                                                                                                                                      |
 | `watches[].retainEmptyDirectories` | bool     | `false` | When `true`, parent directories that become empty after source deletion are left in place rather than being deleted up to the watch root.                                                                               |
 | `watches[].skipCropDetection`      | bool     | `false` | When `true`, crop detection is skipped for files from this watch and the full frame is transcoded without a crop filter. Useful for sources known to have no black bars, avoiding the detect-crop step entirely.        |
+
+### Failed-file retries and quarantine
+
+On each scan the watcher dispatches every file that has no `.NAME.done` sentinel. Before it starts a workflow for a file, it looks up the latest run of that file's workflow ID in Temporal:
+
+- **No run, or the latest run completed:** the file is dispatched.
+- **The latest run is still running:** the file is skipped until the run closes.
+- **The latest run failed, timed out, was terminated or was cancelled:** the file is in backoff. It is dispatched again only after `initialBackoff` has passed since that run closed, then twice that after the next failed run, and so on up to `maxBackoff`. With the defaults the waits are 1m, 2m, 4m and 8m.
+- **Quarantine:** after `maxAttempts` consecutive failed runs, or as soon as a run fails with a non-retryable error (for example a corrupt or unsupported source file), the file is quarantined and is not dispatched again. The watcher logs a warning the first time it quarantines a file and counts every skipped scan in `watcher_dispatches_skipped_total` (see [metrics](metrics.md#watcher)).
+
+The watcher stores the attempt number and the source file's size and modification time in each run's memo (`DispatchAttempt`, `SourceSize`, `SourceModTime`). The count belongs to that version of the file: when the file's size or modification time changes, for example because it was replaced with a new download, the next scan dispatches it straight away as a first attempt. To retry a quarantined file without replacing it, update its modification time (`touch` the file). Deleting the file stops the retries. Runs started by watcher versions that did not record these memo fields count as one failed run.
+
+The backoff and quarantine state lives in Temporal, so it survives watcher restarts and is shared between watcher replicas.
 
 ## Temporal client configuration file
 
