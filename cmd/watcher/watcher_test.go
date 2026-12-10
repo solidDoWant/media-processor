@@ -194,7 +194,7 @@ func TestScan_FileInWatchedDir(t *testing.T) {
 
 	var calls []call
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		calls = append(calls, call{input.FilePath, input.MediaType, input.MappingName})
 		return nil
 	}
@@ -225,7 +225,7 @@ func TestScan_SubdirectoryFilesUseParentMapping(t *testing.T) {
 
 	var dispatched []string
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched = append(dispatched, input.FilePath)
 		return nil
 	}
@@ -252,7 +252,7 @@ func TestScan_DispatchErrorsAreAggregated(t *testing.T) {
 
 	var count int
 
-	dispatch := func(_ context.Context, _ mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		count++
 		return errors.New("simulated dispatch failure")
 	}
@@ -279,7 +279,7 @@ func TestScan_ContextCancellationStopsWalk(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel() // cancel immediately before scan starts
 
-	err := scan(ctx, cfg, noopInstruments(t), func(_ context.Context, _ mediatypes.MediaInput) error {
+	err := scan(ctx, cfg, noopInstruments(t), func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	})
 	assert.ErrorIs(t, err, context.Canceled)
@@ -303,7 +303,7 @@ func TestScan_MultipleWatchEntries(t *testing.T) {
 	}
 
 	dispatched := make(map[string]medialib.MediaType) // path → media type
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched[input.FilePath] = input.MediaType
 		return nil
 	}
@@ -330,7 +330,7 @@ func TestScan_MetricsPresenceAfterScan(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	}))
 
@@ -358,7 +358,7 @@ func TestScan_SuccessCounterIncrements(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	}))
 
@@ -385,7 +385,7 @@ func TestScan_ErrorCounterIncrements(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	_ = scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	_ = scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return errors.New("simulated dispatch failure")
 	})
 
@@ -413,7 +413,7 @@ func TestScan_DurationObservedPerMapping(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	}))
 
@@ -451,7 +451,7 @@ func TestScan_LastSuccessfulScanSetOnSuccess(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	}))
 
@@ -478,7 +478,7 @@ func TestScan_FilesDiscoveredCounter(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	}))
 
@@ -508,7 +508,7 @@ func TestScan_DispatchesTotalCounter(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return nil
 	}))
 
@@ -540,7 +540,7 @@ func TestScan_IgnorePatternSkipsMatchingFile(t *testing.T) {
 
 	var dispatched []string
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched = append(dispatched, input.FilePath)
 		return nil
 	}
@@ -569,7 +569,7 @@ func TestScan_IgnorePatternPrunesMatchingDirectory(t *testing.T) {
 
 	var dispatched []string
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched = append(dispatched, input.FilePath)
 		return nil
 	}
@@ -596,7 +596,7 @@ func TestScan_NonMatchingFileDispatchedWithIgnorePatterns(t *testing.T) {
 
 	var dispatched []string
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched = append(dispatched, input.FilePath)
 		return nil
 	}
@@ -621,7 +621,7 @@ func TestScan_DispatchErrorsCounter(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	_ = scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	_ = scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return errors.New("temporal unavailable")
 	})
 
@@ -653,7 +653,7 @@ func TestScan_AlreadyStartedNotCountedAsDispatchOrError(t *testing.T) {
 	}
 
 	instruments, reg := newTestInstruments(t)
-	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput) error {
+	require.NoError(t, scan(t.Context(), cfg, instruments, func(_ context.Context, _ mediatypes.MediaInput, _ sourceFileState) error {
 		return errWorkflowAlreadyStarted
 	}))
 
@@ -823,7 +823,7 @@ func TestScan_PreserveSourceForwardedToDispatch(t *testing.T) {
 
 			var dispatched bool
 
-			dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+			dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 				gotPreserveSource = input.PreserveSource
 				dispatched = true
 
@@ -855,7 +855,7 @@ func TestScan_WatchRootForwardedToDispatch(t *testing.T) {
 
 	var dispatched bool
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		gotWatchRoot = input.WatchRoot
 		dispatched = true
 
@@ -897,7 +897,7 @@ func TestScan_RetainEmptyDirsForwardedToDispatch(t *testing.T) {
 
 			var dispatched bool
 
-			dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+			dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 				gotRetainEmptyDirs = input.RetainEmptyDirectories
 				dispatched = true
 
@@ -928,7 +928,7 @@ func TestScan_SkipsSentinelledFile(t *testing.T) {
 
 	var dispatched []string
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched = append(dispatched, input.FilePath)
 		return nil
 	}
@@ -953,7 +953,7 @@ func TestScan_SkipsSentinelFileItself(t *testing.T) {
 
 	var dispatched []string
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		dispatched = append(dispatched, input.FilePath)
 		return nil
 	}
@@ -981,7 +981,7 @@ func TestScan_OutputPathForwardedToDispatch(t *testing.T) {
 
 	var dispatched bool
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		gotOutputPath = input.OutputPath
 		dispatched = true
 
@@ -1014,7 +1014,7 @@ func TestScan_OutputRemotePathForwardedToDispatch(t *testing.T) {
 
 	var dispatched bool
 
-	dispatch := func(_ context.Context, input mediatypes.MediaInput) error {
+	dispatch := func(_ context.Context, input mediatypes.MediaInput, _ sourceFileState) error {
 		gotOutputRemotePath = input.OutputRemotePath
 		dispatched = true
 

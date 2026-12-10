@@ -124,6 +124,15 @@ config:
     # "1m30s"). Defaults to "5s" when empty (the watcher binary applies the default). Written to
     # scanInterval in the rendered watcher YAML config.
     scanInterval: ""
+    # failureRetry controls how the watcher re-dispatches a file whose previous workflow run
+    # failed. Written to failureRetry in the rendered watcher YAML config when non-empty; any
+    # omitted field uses the watcher default. Example:
+    #
+    #   failureRetry:
+    #     maxAttempts: 5        # consecutive failed runs before the file is quarantined
+    #     initialBackoff: "1m"  # wait after the first failed run, doubled per failed run
+    #     maxBackoff: "1h"      # cap on the wait between failed runs
+    failureRetry: {}
     # watches is the list of directories the watcher scans. Each entry has its own input
     # (where the watcher reads from) and output (where the worker writes to) blocks. Both
     # blocks reference a volume defined under config.watcher.volumes by name and pin the

@@ -96,11 +96,14 @@ func run(ctx context.Context, configPath string) error {
 		slog.String("task_queue", taskQueue),
 		slog.Duration("interval", cfg.ScanInterval.Duration()),
 		slog.Bool("search_attributes_enabled", searchAttrsEnabled),
+		slog.Int("failure_retry_max_attempts", cfg.FailureRetry.MaxAttempts),
+		slog.Duration("failure_retry_initial_backoff", cfg.FailureRetry.InitialBackoff.Duration()),
+		slog.Duration("failure_retry_max_backoff", cfg.FailureRetry.MaxBackoff.Duration()),
 	)
 
 	healthServer.SetReady()
 
-	dispatch := newTemporalDispatch(temporalClient, taskQueue, searchAttrsEnabled)
+	dispatch := newTemporalDispatch(temporalClient, taskQueue, searchAttrsEnabled, cfg.FailureRetry)
 	runScanLoop(ctx, cfg, instruments, dispatch)
 
 	// Hold the /metrics endpoint open for one Prometheus scrape after the scan
