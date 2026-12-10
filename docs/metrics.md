@@ -111,6 +111,12 @@ Refer to the [Temporal Go SDK metrics reference](https://docs.temporal.io/refere
 | `watcher_dispatch_errors_total`             | counter   | —       | Workflow dispatch failures.                                       |
 | `watcher_dispatches_skipped_total`          | counter   | —       | Files not dispatched because their previous workflow run failed (carries a `reason` label). |
 
+### Go runtime and process
+
+Both binaries also expose the standard Go runtime (`go_*`) and process (`process_*`) metrics from the Prometheus client library, for example `go_memstats_heap_inuse_bytes`, `go_goroutines` and `process_resident_memory_bytes`.
+
+Compare `process_resident_memory_bytes` with `go_memstats_heap_inuse_bytes` to tell Go heap growth apart from native memory used by FFmpeg and the encoders. Native memory dominates during a transcode (a 2160p software encode needs well over 1 GiB). After each Probe, DetectCrop and Transcode activity the worker asks the C allocator to return freed memory to the operating system, so a worker's RSS should fall back between activities rather than grow with every transcode.
+
 ## Tags
 
 ### Worker — media workflow application tags

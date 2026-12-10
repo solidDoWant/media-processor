@@ -57,6 +57,33 @@ func TestPrometheusEndpoint_Enabled(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestPrometheusEndpoint_ExposesRuntimeAndProcessMetrics(t *testing.T) {
+	addr := freeAddr(t)
+
+	p, err := metrics.New(metrics.WithMetricsAddr(addr))
+	require.NoError(t, err)
+
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		_ = p.Shutdown(ctx) //nolint:errcheck
+	}()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get("http://" + addr + "/metrics") //nolint:noctx
+	require.NoError(t, err)
+	// defer (not t.Cleanup) so resp.Body closes before the Shutdown defer above (LIFO).
+	defer func() { require.NoError(t, resp.Body.Close()) }()
+
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+
+	for _, name := range []string{"go_memstats_heap_inuse_bytes", "go_goroutines", "process_resident_memory_bytes"} {
+		assert.Contains(t, string(body), "\n"+name+" ", "metrics endpoint should expose %s", name)
+	}
+}
+
 func TestPrometheusEndpoint_Disabled(t *testing.T) {
 	p, err := metrics.New()
 	require.NoError(t, err)
