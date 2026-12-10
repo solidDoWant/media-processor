@@ -41,6 +41,26 @@ func TestDecideSubtitle(t *testing.T) {
 			expected: SyncOutcomeDropped,
 		},
 		{
+			name:     "unrelated stream whose best fit is near zero but only at background level is dropped",
+			fit:      avsync.SubtitleFit{Offset: 0.1, Scale: 1, Score: 0.505, AuthoredScore: 0.504, BackgroundScore: 0.5, BackgroundSpread: 0.02, Confidence: 4.6},
+			expected: SyncOutcomeDropped,
+		},
+		{
+			name:     "unrelated stream whose as-authored score is within two percent of the best but only at background level is dropped",
+			fit:      avsync.SubtitleFit{Offset: 31.4, Scale: 1, Score: 0.51, AuthoredScore: 0.504, BackgroundScore: 0.5, BackgroundSpread: 0.02, Confidence: 4.6},
+			expected: SyncOutcomeDropped,
+		},
+		{
+			name:     "near-zero fit between one and two spreads above background is not treated as aligned",
+			fit:      avsync.SubtitleFit{Offset: 0.1, Scale: 1, Score: 0.531, AuthoredScore: 0.53, BackgroundScore: 0.5, BackgroundSpread: 0.02, Confidence: 4.6},
+			expected: SyncOutcomeUncertain,
+		},
+		{
+			name:     "near-zero fit with no background spread is still aligned",
+			fit:      avsync.SubtitleFit{Offset: 0.1, Scale: 1, Score: 0.62, AuthoredScore: 0.61, BackgroundScore: 0.61, BackgroundSpread: 0, Confidence: 4.6},
+			expected: SyncOutcomeAligned,
+		},
+		{
 			name:     "confident fit that clearly beats the as-authored timing is corrected",
 			fit:      avsync.SubtitleFit{Offset: -2.5, Scale: 1, Score: 0.85, AuthoredScore: 0.45, BackgroundScore: 0.46, BackgroundSpread: 0.01, Confidence: 30},
 			expected: SyncOutcomeCorrected,

@@ -52,6 +52,13 @@ const (
 	// score may sit above the background score and still count as "no better
 	// than background" (a stream unrelated to the audio).
 	backgroundMarginSpreads = 1.0
+	// alignedMinBackgroundSpreads is how many background spreads the
+	// as-authored score must clear before a stream can count as aligned. An
+	// unrelated subtitle stream can score within alignedScoreMargin of its
+	// best fit, or have its best fit near zero offset, when every fit is at
+	// background level; real in-sync streams clear the background by 7-16
+	// spreads, unrelated ones by well under 1.
+	alignedMinBackgroundSpreads = 2.0
 	// audioSyncMaxLag is the largest audio-vs-audio offset searched for.
 	audioSyncMaxLag = 5.0
 	// audioWindowSeconds is the length of each audio comparison window.
@@ -750,16 +757,19 @@ func (p *streamSyncPlan) checkSubtitles(ctx context.Context, scan *avsync.ScanRe
 }
 
 // decideSubtitle maps a fit to an outcome. Keeping the stream unchanged is
-// the default; a correction needs a confident fit that clearly beats the
-// stream as authored, and a drop needs the as-authored timing to be no
-// better than an unrelated stream's.
+// the default; a stream only counts as aligned when its as-authored timing
+// is clearly better than background, a correction needs a confident fit that
+// clearly beats the stream as authored, and a drop needs the as-authored
+// timing to be no better than an unrelated stream's.
 func (p *streamSyncPlan) decideSubtitle(fit avsync.SubtitleFit) string {
-	if fit.Scale == 1 && math.Abs(fit.Offset) <= p.cfg.SubtitleAlignedTolerance.Seconds() {
-		return SyncOutcomeAligned
-	}
+	if authoredClearsBackground(fit) {
+		if fit.Scale == 1 && math.Abs(fit.Offset) <= p.cfg.SubtitleAlignedTolerance.Seconds() {
+			return SyncOutcomeAligned
+		}
 
-	if fit.AuthoredScore >= fit.Score*(1-alignedScoreMargin) {
-		return SyncOutcomeAligned
+		if fit.AuthoredScore >= fit.Score*(1-alignedScoreMargin) {
+			return SyncOutcomeAligned
+		}
 	}
 
 	if fit.Confidence >= p.cfg.SubtitleMinConfidence && fit.Score >= fit.AuthoredScore*(1+minCorrectionGain) {
@@ -771,6 +781,18 @@ func (p *streamSyncPlan) decideSubtitle(fit avsync.SubtitleFit) string {
 	}
 
 	return SyncOutcomeUncertain
+}
+
+// authoredClearsBackground reports whether the as-authored score sits at
+// least alignedMinBackgroundSpreads background spreads above the background
+// score. With no background spread there is nothing to measure against, so
+// the check passes and the other aligned rules decide on their own.
+func authoredClearsBackground(fit avsync.SubtitleFit) bool {
+	if fit.BackgroundSpread <= 0 {
+		return true
+	}
+
+	return fit.AuthoredScore >= fit.BackgroundScore+alignedMinBackgroundSpreads*fit.BackgroundSpread
 }
 
 // dropIndices returns every stream index the plan removes.
