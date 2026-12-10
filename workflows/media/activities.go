@@ -18,6 +18,7 @@ import (
 
 	"github.com/solidDoWant/media-processor/pkg/ffmpeg"
 	"github.com/solidDoWant/media-processor/pkg/medialib"
+	"github.com/solidDoWant/media-processor/pkg/memtrim"
 	"github.com/solidDoWant/media-processor/pkg/webhook"
 )
 
@@ -172,6 +173,8 @@ func (a *Activities) Register(r Registrar) {
 // valid media, or the invalid-files counter when the file fails to probe as
 // media.
 func (a *Activities) Probe(ctx context.Context, input MediaInput) (ProbeOutput, error) {
+	defer memtrim.Release()
+
 	start := time.Now()
 
 	out, err := RunProbe(ctx, input.FilePath, input.WatchRoot, input.RetainEmptyDirectories, input.PreserveSource)
@@ -220,6 +223,8 @@ func scopedHistograms(handler client.MetricsHandler, tags map[string]string) tal
 // returns a DetectCropOutput with a nil Crop when the cropdetect filter
 // produced no usable crop region.
 func (a *Activities) DetectCrop(ctx context.Context, input MediaInput, probe ProbeOutput) (DetectCropOutput, error) {
+	defer memtrim.Release()
+
 	start := time.Now()
 
 	crop, err := RunDetectCrop(ctx, input.FilePath, probe.VideoWidth, probe.VideoHeight, a.cfg.MinCropX, a.cfg.MinCropY)
@@ -242,6 +247,10 @@ func (a *Activities) DetectCrop(ctx context.Context, input MediaInput, probe Pro
 // tags (codec, container, hardware_accelerated, crop_applied, …) that make
 // runtime correlatable with source size, source duration, and codec choice.
 func (a *Activities) Transcode(ctx context.Context, input MediaInput, probe ProbeOutput, cropOut DetectCropOutput) (TranscodeOutput, error) {
+	// FFmpeg and the encoders free their buffers when the transcode ends, but
+	// glibc keeps the pages unless asked to return them (see pkg/memtrim).
+	defer memtrim.Release()
+
 	start := time.Now()
 
 	library, err := getArrLibrary(input.MediaType, a.radarrClient, a.sonarrClient)

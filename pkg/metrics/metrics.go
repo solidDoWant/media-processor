@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -81,6 +82,13 @@ func New(opts ...Option) (*Provider, error) {
 	}
 
 	promRegistry := prometheus.NewRegistry()
+
+	// Go runtime and process metrics (go_*, process_*) let operators tell Go
+	// heap growth apart from native (FFmpeg) memory in process RSS.
+	promRegistry.MustRegister(
+		collectors.NewGoCollector(),
+		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
+	)
 
 	listener, err := net.Listen("tcp", cfg.metricsAddr)
 	if err != nil {
