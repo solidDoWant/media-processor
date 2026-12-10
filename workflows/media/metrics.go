@@ -47,6 +47,9 @@ const (
 	metricSourceFileSizeBytes     = "media_workflow_source_file_size_bytes"
 	metricDestFileSizeBytes       = "media_workflow_destination_file_size_bytes"
 	metricTranscodeDurationSecs   = "media_workflow_transcode_duration_seconds"
+	// metricTranscodeCorruptPacketsSkipped counts source packets the decoders
+	// rejected as corrupt and the transcode skipped.
+	metricTranscodeCorruptPacketsSkipped = "media_workflow_transcode_corrupt_packets_skipped"
 )
 
 // baseTags returns the tag map carried by every media-workflow metric

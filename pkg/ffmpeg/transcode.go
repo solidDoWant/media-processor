@@ -34,6 +34,10 @@ type TranscodeBuilder struct {
 	h265CRF               int            // constant-quality for H.265 encoders; 0 = use encoder default
 	// timestampTransforms re-times packets of selected input streams; nil = none (see retime.go).
 	timestampTransforms map[int]TimestampTransform
+	// corruptMaxPercent and corruptMinCount bound how many corrupt packets a
+	// decoded stream may skip; see WithCorruptPacketTolerance.
+	corruptMaxPercent float64
+	corruptMinCount   int
 }
 
 // NewTranscode returns a builder for a transcode job from inputPath to outputPath.
@@ -41,11 +45,32 @@ type TranscodeBuilder struct {
 // set, the output format is inferred from the output file extension.
 func NewTranscode(inputPath, outputPath string) *TranscodeBuilder {
 	return &TranscodeBuilder{
-		inputPath:  inputPath,
-		outputPath: outputPath,
-		videoCodec: CodecCopy,
-		audioCodec: CodecCopy,
+		inputPath:         inputPath,
+		outputPath:        outputPath,
+		videoCodec:        CodecCopy,
+		audioCodec:        CodecCopy,
+		corruptMaxPercent: DefaultCorruptPacketMaxPercent,
+		corruptMinCount:   DefaultCorruptPacketMinCount,
 	}
+}
+
+// WithCorruptPacketTolerance sets how many corrupt packets a decoded stream
+// may contain. Packets a decoder rejects as invalid data are skipped, like the
+// ffmpeg CLI does; Run fails with ErrTooManyCorruptPackets once a stream has
+// skipped more than minCount packets and more than maxPercent percent of the
+// packets sent to its decoder so far. The defaults are
+// DefaultCorruptPacketMaxPercent and DefaultCorruptPacketMinCount. Negative
+// values are a no-op; zero for both fails on the first corrupt packet.
+func (b *TranscodeBuilder) WithCorruptPacketTolerance(maxPercent float64, minCount int) *TranscodeBuilder {
+	if maxPercent >= 0 {
+		b.corruptMaxPercent = maxPercent
+	}
+
+	if minCount >= 0 {
+		b.corruptMinCount = minCount
+	}
+
+	return b
 }
 
 // ToVideoCodec sets the output video codec.
@@ -290,6 +315,9 @@ type Transcoder struct {
 	hardwareAccelerated bool // set by Run after encoder setup
 	// outputSources maps output streams to input streams; set by Run (see retime.go).
 	outputSources []OutputStreamSource
+	// corruptPacketsSkipped counts skipped corrupt packets per input stream;
+	// set by Run (see corrupt_packets.go).
+	corruptPacketsSkipped map[int]int64
 }
 
 // HardwareAccelerated reports whether any video stream used a hardware encoder
@@ -303,6 +331,8 @@ func (t *Transcoder) HardwareAccelerated() bool {
 // context is cancelled, or an error occurs. A cancelled context causes Run to
 // return promptly with ctx.Err().
 func (t *Transcoder) Run(ctx context.Context) error {
+	t.corruptPacketsSkipped = nil
+
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -346,6 +376,9 @@ func (t *Transcoder) Run(ctx context.Context) error {
 	t.hardwareAccelerated = anyStreamHWAccel(streams)
 	t.outputSources = collectOutputSources(streams, downmix)
 
+	t.configureCorruptPacketTracking(streams, downmix)
+	defer t.collectCorruptPackets(streams, downmix)
+
 	if err := outputFmt.WriteHeader(nil); err != nil {
 		return fmt.Errorf("ffmpeg: writing header: %w", err)
 	}
@@ -359,6 +392,10 @@ func (t *Transcoder) Run(ctx context.Context) error {
 	}
 
 	if err := t.flushAllEncoders(ctx, outputFmt, streams, downmix, interrupter, totalDuration); err != nil {
+		return err
+	}
+
+	if err := checkCorruptPackets(streams, downmix); err != nil {
 		return err
 	}
 

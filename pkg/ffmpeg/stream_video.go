@@ -846,17 +846,20 @@ func (vss *videoStreamState) setupVideoConversion(profile hwProfile) error {
 func (vss *videoStreamState) processPacket(packet *astiav.Packet, outputFmt *astiav.FormatContext, progressCh chan<- Progress, totalDuration int64) error {
 	packet.RescaleTs(vss.inStream.TimeBase(), vss.decoder.codecContext.TimeBase())
 
-	if err := vss.decoder.codecContext.SendPacket(packet); err != nil {
-		return fmt.Errorf("ffmpeg: sending video packet to decoder: %w", err)
+	// A corrupt packet is skipped rather than failing the transcode; frames
+	// decoded from earlier packets are still drained below.
+	if err := vss.decoder.sendPacket(packet, "video"); err != nil {
+		return err
 	}
 
 	for {
-		if err := vss.decoder.codecContext.ReceiveFrame(vss.decoder.frame); err != nil {
-			if errors.Is(err, astiav.ErrEof) || errors.Is(err, astiav.ErrEagain) {
-				return nil
-			}
+		ok, err := vss.decoder.receiveFrame("decoded video")
+		if err != nil {
+			return err
+		}
 
-			return fmt.Errorf("ffmpeg: receiving decoded video frame: %w", err)
+		if !ok {
+			return nil
 		}
 
 		if err := vss.encodeVideoFrame(vss.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {
@@ -952,12 +955,13 @@ func (vss *videoStreamState) flush(outputFmt *astiav.FormatContext, progressCh c
 	}
 
 	for {
-		if err := vss.decoder.codecContext.ReceiveFrame(vss.decoder.frame); err != nil {
-			if errors.Is(err, astiav.ErrEof) || errors.Is(err, astiav.ErrEagain) {
-				break
-			}
+		ok, err := vss.decoder.receiveFrame("flushed video")
+		if err != nil {
+			return err
+		}
 
-			return fmt.Errorf("ffmpeg: receiving flushed video frame: %w", err)
+		if !ok {
+			break
 		}
 
 		if err := vss.encodeVideoFrame(vss.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {

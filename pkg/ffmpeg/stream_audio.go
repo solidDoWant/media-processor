@@ -251,17 +251,20 @@ func (ass *audioStreamState) setupEncoder(_ HWAccel, outputFmt *astiav.FormatCon
 func (ass *audioStreamState) processPacket(packet *astiav.Packet, outputFmt *astiav.FormatContext, progressCh chan<- Progress, totalDuration int64) error {
 	packet.RescaleTs(ass.inStream.TimeBase(), ass.decoder.codecContext.TimeBase())
 
-	if err := ass.decoder.codecContext.SendPacket(packet); err != nil {
-		return fmt.Errorf("ffmpeg: sending audio packet to decoder: %w", err)
+	// A corrupt packet is skipped rather than failing the transcode; frames
+	// decoded from earlier packets are still drained below.
+	if err := ass.decoder.sendPacket(packet, "audio"); err != nil {
+		return err
 	}
 
 	for {
-		if err := ass.decoder.codecContext.ReceiveFrame(ass.decoder.frame); err != nil {
-			if errors.Is(err, astiav.ErrEof) || errors.Is(err, astiav.ErrEagain) {
-				return nil
-			}
+		ok, err := ass.decoder.receiveFrame("decoded audio")
+		if err != nil {
+			return err
+		}
 
-			return fmt.Errorf("ffmpeg: receiving decoded audio frame: %w", err)
+		if !ok {
+			return nil
 		}
 
 		if err := ass.encodeAudioFrame(ass.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {
@@ -408,12 +411,13 @@ func (ass *audioStreamState) flush(outputFmt *astiav.FormatContext, progressCh c
 	}
 
 	for {
-		if err := ass.decoder.codecContext.ReceiveFrame(ass.decoder.frame); err != nil {
-			if errors.Is(err, astiav.ErrEof) || errors.Is(err, astiav.ErrEagain) {
-				break
-			}
+		ok, err := ass.decoder.receiveFrame("flushed audio")
+		if err != nil {
+			return err
+		}
 
-			return fmt.Errorf("ffmpeg: receiving flushed audio frame: %w", err)
+		if !ok {
+			break
 		}
 
 		if err := ass.encodeAudioFrame(ass.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {

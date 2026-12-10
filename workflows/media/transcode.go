@@ -135,6 +135,11 @@ type TranscodeOutput struct {
 	// encoder fell back to software (e.g. libx265) even if
 	// MEDIA_HARDWARE_DEVICE_PATH is set.
 	HardwareAccelerated bool `json:"hardware_accelerated,omitempty"`
+	// CorruptPacketsSkipped is the number of source packets the decoders
+	// rejected as corrupt and skipped, summed over all streams. Each skipped
+	// packet is a brief glitch in the output. Zero when the existing output
+	// was reused.
+	CorruptPacketsSkipped int64 `json:"corrupt_packets_skipped,omitempty"`
 	// Sync summarises the stream timing checks (see streamsync.go). Nil when
 	// the existing output was reused.
 	Sync *SyncReport `json:"sync,omitempty"`
@@ -684,6 +689,17 @@ func RunTranscode(ctx context.Context, req TranscodeRequest) (TranscodeOutput, e
 		ArtworkFetchSkipped:      artworkSkipped,
 		CropApplied:              cropParams != nil,
 		HardwareAccelerated:      transcoder.HardwareAccelerated(),
+		CorruptPacketsSkipped:    totalCorruptPackets(transcoder.CorruptPacketsSkipped()),
 		Sync:                     &syncPlan.report,
 	}, nil
+}
+
+// totalCorruptPackets sums the per-stream skipped corrupt packet counts.
+func totalCorruptPackets(perStream map[int]int64) int64 {
+	var total int64
+	for _, count := range perStream {
+		total += count
+	}
+
+	return total
 }

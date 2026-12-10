@@ -46,6 +46,7 @@ type streamDecoderState struct {
 	codec        *astiav.Codec
 	codecContext *astiav.CodecContext
 	frame        *astiav.Frame
+	corrupt      corruptPacketTracker
 }
 
 func (sd *streamDecoderState) free() {
