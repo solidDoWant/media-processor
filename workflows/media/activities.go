@@ -282,7 +282,7 @@ func (a *Activities) Transcode(ctx context.Context, input MediaInput, probe Prob
 	if err != nil {
 		emitOutputCheckFailure(ctx, input, err)
 
-		return out, err
+		return out, transcodeActivityError(err)
 	}
 
 	var hcTags map[string]string
@@ -294,6 +294,17 @@ func (a *Activities) Transcode(ctx context.Context, input MediaInput, probe Prob
 	emitSyncMetrics(ctx, input, out.Sync)
 
 	return out, nil
+}
+
+// transcodeActivityError marks transcode failures that no retry can fix as
+// non-retryable. A source with more corrupt packets than the tolerance allows
+// decodes the same way on every attempt.
+func transcodeActivityError(err error) error {
+	if errors.Is(err, ffmpeg.ErrTooManyCorruptPackets) {
+		return temporal.NewNonRetryableApplicationError(err.Error(), errTypeNonRetryable, err)
+	}
+
+	return err
 }
 
 // resolveHighCardinalityLabels fetches per-item metadata from the arr library
@@ -360,6 +371,10 @@ func emitTranscodeMetrics(ctx context.Context, input MediaInput, probe ProbeOutp
 
 	if transcode.ArtworkFetchSkipped {
 		handler.Counter(metricArtworkFetchSkipped).Inc(1)
+	}
+
+	if transcode.CorruptPacketsSkipped > 0 {
+		handler.WithTags(baseTags(input)).Counter(metricTranscodeCorruptPacketsSkipped).Inc(transcode.CorruptPacketsSkipped)
 	}
 }
 

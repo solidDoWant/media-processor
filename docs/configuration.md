@@ -221,6 +221,14 @@ After the transcode, the output is read again and every stream is compared with 
 
 Both scans read the whole file without decoding video, so they add one sequential read of the source and one of the output to each transcode. They are skipped when an existing output is reused.
 
+### Corrupt source packets
+
+A source can hold a few damaged packets even when its container is valid and the download verified, for example when the release was posted with the damage. Like the `ffmpeg` command-line tool, the transcode skips a packet that a decoder rejects as invalid data instead of failing. The skipped packet shows up as a brief glitch in the output. This applies to every stream the transcode decodes: the video stream when it is re-encoded, and the audio stream the downmix is made from. Streams that are copied are passed through unchanged. Any other decoder error still fails the transcode.
+
+The first skipped packet on each stream is logged as a warning with the stream index and the packet's position in seconds. Later ones are only counted, and a warning with the count per stream is logged when the transcode ends. The total is reported as `corrupt_packets_skipped` in the Transcode activity result and as the `media_workflow_transcode_corrupt_packets_skipped_total` [metric](metrics.md#worker--media-workflow), so damaged outputs can be found later.
+
+A badly damaged source still fails. The transcode stops once a stream has skipped more than 50 packets and more than 1% of the packets sent to its decoder so far. The check runs after every skipped packet and again at the end. The activity then fails with a non-retryable `MediaInputError` whose message names the stream and the counts, the failure webhook fires, and no output is written. The limits are not configurable.
+
 ### Transcode admission controller
 
 Transcode-enabled workers gate activity admission on observed worker load (Intel i915 GPU utilization or container CPU usage; see [hardware-acceleration.md](hardware-acceleration.md#load-probe-permissions)). The supplier admits work while the worker is underutilized and blocks new reservations once the smoothed load reaches the configured threshold. When the load probe cannot initialize or fails mid-stream, the supplier falls back to a static cap and emits `media_worker_transcode_admission_mode{mode="static"}=1`; see [hardware-acceleration.md](hardware-acceleration.md#static-cap-fallback) for the fallback rules and [metrics.md](metrics.md#worker--transcode-admission-controller) for the per-pod metrics.

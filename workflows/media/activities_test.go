@@ -17,8 +17,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/uber-go/tally/v4"
 	contribtally "go.temporal.io/sdk/contrib/tally"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 
+	"github.com/solidDoWant/media-processor/pkg/ffmpeg"
 	"github.com/solidDoWant/media-processor/pkg/medialib"
 	"github.com/solidDoWant/media-processor/pkg/webhook"
 )
@@ -541,6 +543,99 @@ func TestEmitTranscodeMetrics_DurationHistogramSuppressedOnReuse(t *testing.T) {
 		"destination-size histogram should still fire on reuse so corpus stats remain accurate")
 	assert.Empty(t, findHistograms(snap, "media_workflow_transcode_duration_seconds"),
 		"transcode-duration histogram must be suppressed when no encoding ran")
+}
+
+// TestEmitTranscodeMetrics_CorruptPacketsCounter verifies that the skipped
+// corrupt packet count is added to its counter, with the base tags, and that
+// the counter is not emitted for a clean transcode.
+func TestEmitTranscodeMetrics_CorruptPacketsCounter(t *testing.T) {
+	tests := []struct {
+		name     string
+		skipped  int64
+		expected []int64
+	}{
+		{
+			name: "clean transcode emits nothing",
+		},
+		{
+			name:     "skipped packets are added to the counter",
+			skipped:  7,
+			expected: []int64{7},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			scope := tally.NewTestScope("", nil)
+			suite := &testsuite.WorkflowTestSuite{}
+			suite.SetMetricsHandler(contribtally.NewMetricsHandler(scope))
+			env := suite.NewTestActivityEnvironment()
+
+			input := MediaInput{MediaType: medialib.MovieType, MappingName: "downloads"}
+			out := TranscodeOutput{DestCodec: "hevc", DestContainer: "mkv", CorruptPacketsSkipped: test.skipped}
+
+			wrap := func(ctx context.Context) error {
+				emitTranscodeMetrics(ctx, input, ProbeOutput{}, out, nil)
+				return nil
+			}
+			env.RegisterActivity(wrap)
+			_, err := env.ExecuteActivity(wrap)
+			require.NoError(t, err)
+
+			var values []int64
+
+			for _, counter := range findCounters(scope.Snapshot(), "media_workflow_transcode_corrupt_packets_skipped") {
+				assert.Equal(t, "movie", counter.Tags()["media_type"])
+				assert.Equal(t, "downloads", counter.Tags()["mapping_name"])
+
+				values = append(values, counter.Value())
+			}
+
+			assert.Equal(t, test.expected, values)
+		})
+	}
+}
+
+// TestTranscodeActivityError verifies that a transcode failed by too many
+// corrupt packets becomes a non-retryable MediaInputError, and that other
+// failures are returned unchanged so Temporal retries them.
+func TestTranscodeActivityError(t *testing.T) {
+	corruptErr := fmt.Errorf("transcode: %w: input stream 0: 60 of 100 packets sent to the decoder were corrupt", ffmpeg.ErrTooManyCorruptPackets)
+	otherErr := errors.New("transcode: ffmpeg: writing header: I/O error")
+
+	tests := []struct {
+		name                 string
+		err                  error
+		expectedNonRetryable bool
+	}{
+		{
+			name:                 "too many corrupt packets is non-retryable",
+			err:                  corruptErr,
+			expectedNonRetryable: true,
+		},
+		{
+			name: "other errors stay retryable",
+			err:  otherErr,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := transcodeActivityError(test.err)
+			require.ErrorIs(t, err, test.err)
+
+			var appErr *temporal.ApplicationError
+			if !test.expectedNonRetryable {
+				assert.False(t, errors.As(err, &appErr), "error must not be wrapped in an ApplicationError: %v", err)
+				return
+			}
+
+			require.ErrorAs(t, err, &appErr)
+			assert.True(t, appErr.NonRetryable())
+			assert.Equal(t, errTypeNonRetryable, appErr.Type())
+			assert.Contains(t, appErr.Error(), "input stream 0")
+		})
+	}
 }
 
 // findCounters returns every counter snapshot whose metric name matches
