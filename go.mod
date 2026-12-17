@@ -13,12 +13,12 @@ require (
 	github.com/prometheus/common v0.74.0
 	github.com/stretchr/testify v1.12.1
 	github.com/uber-go/tally/v4 v4.1.17
-	go.temporal.io/api v1.64.4
-	go.temporal.io/sdk v1.52.0
+	go.temporal.io/api v1.64.6
+	go.temporal.io/sdk v1.53.0
 	go.temporal.io/sdk/contrib/envconfig v1.1.0
 	go.temporal.io/sdk/contrib/tally v0.2.0
 	golang.org/x/sys v0.51.0
-	golift.io/starr v1.4.1
+	golift.io/starr v1.5.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 )
