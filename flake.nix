@@ -8,7 +8,7 @@
     # in the public binary cache at this revision — no local compilation needed.
     # To upgrade: verify intel-gmmlib-22.10.0 works first, then run nix flake update.
     # Test command for QSV support: `ffmpeg -f lavfi -i testsrc -c:v h264_qsv -t 1 -f null -`
-    nixpkgs.url = "github:NixOS/nixpkgs/341c55677693042aef6afec31bc50eed951d33ec";
+    nixpkgs.url = "github:NixOS/nixpkgs/86102a371ef79b8a44284e6abad854f2e08ee367";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
