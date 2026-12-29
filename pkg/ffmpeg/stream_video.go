@@ -42,6 +42,26 @@ type videoDecoderState struct {
 	// encoder to enable zero-copy decode→encode pipelines.
 	hwDevCtx *astiav.HardwareDeviceContext
 	hwPixFmt astiav.PixelFormat // expected HW pixel format from the HW decoder
+
+	// usesHardwareDecoder is true when codec is a hardware decoder. hwDevCtx
+	// cannot tell: a software decoder can hold the encoder's device context.
+	usesHardwareDecoder bool
+	framesDecoded       bool // true once the decoder has produced a frame
+}
+
+// errHardwareDecodeRejected marks a hardware decoder that failed before
+// producing a single frame, which usually means the GPU does not support the
+// stream's codec or profile.
+var errHardwareDecodeRejected = errors.New("hardware decoder rejected the stream")
+
+// classifyDecodeError wraps err with errHardwareDecodeRejected when it comes
+// from a hardware decoder that has not produced a frame yet.
+func (vds *videoDecoderState) classifyDecodeError(err error) error {
+	if !vds.usesHardwareDecoder || vds.framesDecoded || errors.Is(err, ErrTooManyCorruptPackets) {
+		return err
+	}
+
+	return fmt.Errorf("%w: %w", errHardwareDecodeRejected, err)
 }
 
 // videoProcessingPlan captures the outputs of the decoder and crop-filter setup
@@ -79,6 +99,8 @@ type videoStreamState struct {
 	// encoder's default. For libx265 this is the CRF; for hevc_qsv and
 	// hevc_vaapi it is the global_quality (ICQ) value.
 	h265CRF int
+	// softwareDecodeOnly disables hardware decoding; encoding is unaffected.
+	softwareDecodeOnly bool
 	// plan captures the outputs of the decoder and crop-filter setup phases and
 	// is consumed by the encoder setup and per-frame processing. See videoProcessingPlan.
 	plan videoProcessingPlan
@@ -137,14 +159,15 @@ func (vss *videoStreamState) free() {
 // setupDecoder selects and configures the decoder codec context for the video
 // stream. For non-None hwAccel it attempts hardware decoding so that decoded
 // frames remain in GPU memory, enabling a zero-copy decode→encode pipeline.
-// Falls back silently to software decoding if HW decode is unavailable.
+// Falls back silently to software decoding if HW decode is unavailable. A
+// decoder that opens but then rejects the stream is handled by Run instead.
 //
 // setupDecoder allocates and configures the context but does not open it; the
 // caller (buildStreamStates) opens the context with Open(nil).
 func (vss *videoStreamState) setupDecoder(inStream *astiav.Stream, inputFmt *astiav.FormatContext, hwAccel HWAccel) error {
 	var codec *astiav.Codec
 
-	if profile, ok := hwProfiles[hwAccel]; ok {
+	if profile, ok := hwProfiles[hwAccel]; ok && !vss.softwareDecodeOnly {
 		hwDecName := hwDecoderNameForCodec(inStream.CodecParameters().CodecID(), profile)
 		if hwDecName != "" {
 			if hwDec := astiav.FindDecoderByName(hwDecName); hwDec != nil {
@@ -152,6 +175,7 @@ func (vss *videoStreamState) setupDecoder(inStream *astiav.Stream, inputFmt *ast
 				if err == nil {
 					vss.decoder.hwDevCtx = hwDevCtx
 					vss.decoder.hwPixFmt = profile.hwPixFmt
+					vss.decoder.usesHardwareDecoder = true
 					codec = hwDec
 				} else {
 					slog.Debug("ffmpeg: hardware decoder setup failed, falling back to software",
@@ -849,18 +873,20 @@ func (vss *videoStreamState) processPacket(packet *astiav.Packet, outputFmt *ast
 	// A corrupt packet is skipped rather than failing the transcode; frames
 	// decoded from earlier packets are still drained below.
 	if err := vss.decoder.sendPacket(packet, "video"); err != nil {
-		return err
+		return vss.decoder.classifyDecodeError(err)
 	}
 
 	for {
 		ok, err := vss.decoder.receiveFrame("decoded video")
 		if err != nil {
-			return err
+			return vss.decoder.classifyDecodeError(err)
 		}
 
 		if !ok {
 			return nil
 		}
+
+		vss.decoder.framesDecoded = true
 
 		if err := vss.encodeVideoFrame(vss.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {
 			vss.decoder.frame.Unref()
@@ -957,12 +983,14 @@ func (vss *videoStreamState) flush(outputFmt *astiav.FormatContext, progressCh c
 	for {
 		ok, err := vss.decoder.receiveFrame("flushed video")
 		if err != nil {
-			return err
+			return vss.decoder.classifyDecodeError(err)
 		}
 
 		if !ok {
 			break
 		}
+
+		vss.decoder.framesDecoded = true
 
 		if err := vss.encodeVideoFrame(vss.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {
 			vss.decoder.frame.Unref()

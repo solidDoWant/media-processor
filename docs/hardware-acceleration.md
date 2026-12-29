@@ -47,6 +47,13 @@ The worker currently targets H.265 output for all transcodes, so only the H.265 
 | AV1   | yes | yes   | —             |
 | VP9   | yes | yes   | —             |
 
+### Decoding
+
+Sources are decoded on the GPU when the QSV or VAAPI backend has a decoder for their codec, and in software otherwise. Encoding stays on the GPU either way.
+
+- VC-1 sources are always decoded in software, because Intel Arc and later Intel GPUs have no VC-1 decoder.
+- If the GPU rejects a source before producing a single frame, for example because it does not support the codec profile, the transcode restarts with software decoding and logs `ffmpeg: hardware decoder rejected the stream, retrying with software decoding`.
+
 ## Quality tuning
 
 Use `MEDIA_H265_CRF` to control output quality. The meaning of the value varies by encoder:

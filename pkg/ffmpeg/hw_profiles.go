@@ -32,6 +32,8 @@ var hwProfiles = map[HWAccel]hwProfile{
 			astiav.CodecIDMpeg2Video: "mpeg2_qsv",
 			astiav.CodecIDMjpeg:      "mjpeg_qsv",
 		},
+		// VC-1 is left out on purpose: Arc and later Intel GPUs have no VC-1
+		// decoder, but FFmpeg registers vc1_qsv regardless of the hardware.
 		decoders: map[astiav.CodecID]string{
 			astiav.CodecIDH264:       "h264_qsv",
 			astiav.CodecIDH265:       "hevc_qsv",
@@ -39,7 +41,6 @@ var hwProfiles = map[HWAccel]hwProfile{
 			astiav.CodecIDVp9:        "vp9_qsv",
 			astiav.CodecIDAv1:        "av1_qsv",
 			astiav.CodecIDMpeg2Video: "mpeg2_qsv",
-			astiav.CodecIDVc1:        "vc1_qsv",
 			astiav.CodecIDMjpeg:      "mjpeg_qsv",
 		},
 	},
