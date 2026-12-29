@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
 
@@ -20,6 +21,7 @@ type TranscodeBuilder struct {
 	hardwareDevicePath    string // device path passed to CreateHardwareDeviceContext; "" = auto-select
 	progressCh            chan<- Progress
 	startHook             func()
+	videoDecoderHook      func(*videoStreamState) // test hook, called once per opened video decoder
 	excludeStreams        map[int]bool
 	defaultAudioStream    *int           // input stream index to mark as default audio; nil = preserve input dispositions
 	defaultSubtitleStream *int           // input stream index to mark as default subtitle; nil = preserve input dispositions
@@ -330,7 +332,24 @@ func (t *Transcoder) HardwareAccelerated() bool {
 // Run executes the transcode job. It blocks until the job completes, the
 // context is cancelled, or an error occurs. A cancelled context causes Run to
 // return promptly with ctx.Err().
+//
+// A hardware decoder can open successfully and only report on the first packets
+// that the GPU does not support the stream. The job is then restarted from the
+// beginning with software decoding; the encoder still uses the hardware.
 func (t *Transcoder) Run(ctx context.Context) error {
+	err := t.run(ctx, false)
+	if !errors.Is(err, errHardwareDecodeRejected) {
+		return err
+	}
+
+	slog.WarnContext(ctx, "ffmpeg: hardware decoder rejected the stream, retrying with software decoding", "error", err)
+
+	return t.run(ctx, true)
+}
+
+// run makes one attempt at the transcode job. softwareDecodeOnly disables
+// hardware decoding. The output file is created anew by every attempt.
+func (t *Transcoder) run(ctx context.Context, softwareDecodeOnly bool) error {
 	t.corruptPacketsSkipped = nil
 
 	if err := ctx.Err(); err != nil {
@@ -351,7 +370,7 @@ func (t *Transcoder) Run(ctx context.Context) error {
 
 	totalDuration := inputFmt.Duration()
 
-	streams, err := t.buildStreamStates(inputFmt, effectiveHW)
+	streams, err := t.buildStreamStates(inputFmt, effectiveHW, softwareDecodeOnly)
 	if err != nil {
 		return err
 	}
@@ -493,12 +512,13 @@ func (t *Transcoder) buildDownmixState(inputFmt *astiav.FormatContext, sourceIdx
 // buildStreamStates creates a stream for every input stream.
 // Audio and video streams are set up with a decoder when re-encoding is
 // requested; the hwAccel hint is passed through so hardware decoders can be
-// selected for a zero-copy decode→encode pipeline.
+// selected for a zero-copy decode→encode pipeline, unless softwareDecodeOnly is
+// set.
 // All other stream types (subtitles, attachments, data) are remuxed as-is.
 //
 // Multiple audio tracks are fully supported — each audio stream gets its own
 // independent decoder and encoder pipeline.
-func (t *Transcoder) buildStreamStates(inputFmt *astiav.FormatContext, hwAccel HWAccel) (map[int]stream, error) {
+func (t *Transcoder) buildStreamStates(inputFmt *astiav.FormatContext, hwAccel HWAccel, softwareDecodeOnly bool) (map[int]stream, error) {
 	streams := make(map[int]stream)
 
 	// Pre-scan to detect whether the source carries any "real" (non-still-image)
@@ -575,7 +595,7 @@ func (t *Transcoder) buildStreamStates(inputFmt *astiav.FormatContext, hwAccel H
 
 		switch {
 		case mediaType == astiav.MediaTypeVideo && t.videoCodec != CodecCopy:
-			videoState := &videoStreamState{copyStreamState: base, encoder: videoEncoderState{codecID: t.videoCodec}, hardwareDevicePath: t.hardwareDevicePath, cropParams: t.cropParams, h265CRF: t.h265CRF}
+			videoState := &videoStreamState{copyStreamState: base, encoder: videoEncoderState{codecID: t.videoCodec}, hardwareDevicePath: t.hardwareDevicePath, cropParams: t.cropParams, h265CRF: t.h265CRF, softwareDecodeOnly: softwareDecodeOnly}
 			if err := videoState.setupDecoder(inStream, inputFmt, hwAccel); err != nil {
 				freeStreams(streams)
 				return nil, fmt.Errorf("ffmpeg: setting up decoder for stream %d: %w", inStream.Index(), err)
@@ -592,6 +612,10 @@ func (t *Transcoder) buildStreamStates(inputFmt *astiav.FormatContext, hwAccel H
 			if videoState.decoder.frame == nil {
 				freeStreams(streams)
 				return nil, errors.New("ffmpeg: failed to allocate decoder frame")
+			}
+
+			if t.videoDecoderHook != nil {
+				t.videoDecoderHook(videoState)
 			}
 
 			if t.cropParams != nil {
