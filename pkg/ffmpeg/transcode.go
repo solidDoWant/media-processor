@@ -22,6 +22,7 @@ type TranscodeBuilder struct {
 	progressCh            chan<- Progress
 	startHook             func()
 	videoDecoderHook      func(*videoStreamState) // test hook, called once per opened video decoder
+	packetHook            func(*astiav.Packet)    // test hook, called for every packet read from the input
 	excludeStreams        map[int]bool
 	defaultAudioStream    *int           // input stream index to mark as default audio; nil = preserve input dispositions
 	defaultSubtitleStream *int           // input stream index to mark as default subtitle; nil = preserve input dispositions
@@ -1022,6 +1023,10 @@ func (t *Transcoder) readAllPackets(ctx context.Context, inputFmt, outputFmt *as
 			}
 
 			return fmt.Errorf("ffmpeg: reading frame: %w", err)
+		}
+
+		if t.packetHook != nil {
+			t.packetHook(packet)
 		}
 
 		// Shift the packet onto a zero-based timeline before anything else

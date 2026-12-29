@@ -47,6 +47,7 @@ type videoDecoderState struct {
 	// cannot tell: a software decoder can hold the encoder's device context.
 	usesHardwareDecoder bool
 	framesDecoded       bool // true once the decoder has produced a frame
+	ptsFiller           framePtsFiller
 }
 
 // errHardwareDecodeRejected marks a hardware decoder that failed before
@@ -62,6 +63,22 @@ func (vds *videoDecoderState) classifyDecodeError(err error) error {
 	}
 
 	return fmt.Errorf("%w: %w", errHardwareDecodeRejected, err)
+}
+
+// receiveVideoFrame reads the next decoded frame, which always has a PTS. See
+// receiveFrame for the results.
+func (vds *videoDecoderState) receiveVideoFrame(kind string) (bool, error) {
+	ok, err := vds.receiveFrame(kind)
+	if err != nil {
+		return false, vds.classifyDecodeError(err)
+	}
+
+	if ok {
+		vds.framesDecoded = true
+		vds.ptsFiller.fill(vds.frame, vds.codecContext.Framerate(), vds.codecContext.TimeBase())
+	}
+
+	return ok, nil
 }
 
 // videoProcessingPlan captures the outputs of the decoder and crop-filter setup
@@ -877,16 +894,14 @@ func (vss *videoStreamState) processPacket(packet *astiav.Packet, outputFmt *ast
 	}
 
 	for {
-		ok, err := vss.decoder.receiveFrame("decoded video")
+		ok, err := vss.decoder.receiveVideoFrame("decoded video")
 		if err != nil {
-			return vss.decoder.classifyDecodeError(err)
+			return err
 		}
 
 		if !ok {
 			return nil
 		}
-
-		vss.decoder.framesDecoded = true
 
 		if err := vss.encodeVideoFrame(vss.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {
 			vss.decoder.frame.Unref()
@@ -981,16 +996,14 @@ func (vss *videoStreamState) flush(outputFmt *astiav.FormatContext, progressCh c
 	}
 
 	for {
-		ok, err := vss.decoder.receiveFrame("flushed video")
+		ok, err := vss.decoder.receiveVideoFrame("flushed video")
 		if err != nil {
-			return vss.decoder.classifyDecodeError(err)
+			return err
 		}
 
 		if !ok {
 			break
 		}
-
-		vss.decoder.framesDecoded = true
 
 		if err := vss.encodeVideoFrame(vss.decoder.frame, outputFmt, progressCh, totalDuration); err != nil {
 			vss.decoder.frame.Unref()
